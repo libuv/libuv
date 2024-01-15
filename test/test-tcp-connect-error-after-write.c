@@ -26,17 +26,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifdef _WIN32
-/*
- * Try to connect to an address on which nothing listens, get ECONNREFUSED
- * (uv errno 12) and get connect_cb() called once with status != 0.
- * Related issue: https://github.com/joyent/libuv/issues/443
- */
-TEST_IMPL(tcp_connect_error_after_write) {
-  RETURN_SKIP("This test is disabled on Windows. "
-              "See https://github.com/joyent/libuv/issues/444\n");
-}
-#else  /* !_WIN32 */
 static int connect_cb_called;
 static int write_cb_called;
 static int close_cb_called;
@@ -80,7 +69,11 @@ TEST_IMPL(tcp_connect_error_after_write) {
   ASSERT_OK(r);
 
   r = uv_write(&write_req, (uv_stream_t*)&conn, &buf, 1, write_cb);
+#ifdef _WIN32
+  ASSERT_EQ(r, UV_EPIPE);
+#else
   ASSERT_EQ(r, UV_EBADF);
+#endif
 
   r = uv_tcp_connect(&connect_req,
                      &conn,
@@ -89,16 +82,24 @@ TEST_IMPL(tcp_connect_error_after_write) {
   ASSERT_OK(r);
 
   r = uv_write(&write_req, (uv_stream_t*)&conn, &buf, 1, write_cb);
+#ifdef _WIN32
+  /* Windows does not queue writes while the connect is still pending. */
+  ASSERT_EQ(r, UV_EPIPE);
+#else
   ASSERT_OK(r);
+#endif
 
   r = uv_run(uv_default_loop(), UV_RUN_DEFAULT);
   ASSERT_OK(r);
 
   ASSERT_EQ(1, connect_cb_called);
+#ifdef _WIN32
+  ASSERT_EQ(0, write_cb_called);
+#else
   ASSERT_EQ(1, write_cb_called);
+#endif
   ASSERT_EQ(1, close_cb_called);
 
   MAKE_VALGRIND_HAPPY(uv_default_loop());
   return 0;
 }
-#endif  /* !_WIN32 */
