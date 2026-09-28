@@ -338,6 +338,62 @@ void uv__once_init(void) {
 }
 
 
+HANDLE uv__wait_packet_create(void) {
+  HANDLE packet;
+  NTSTATUS status;
+
+  status = pNtCreateWaitCompletionPacket(&packet, GENERIC_ALL, NULL);
+  if (status != STATUS_SUCCESS)
+    uv_fatal_error(pRtlNtStatusToDosError(status), "NtCreateWaitCompletionPacket");
+
+  return packet;
+}
+
+
+/* When `target` becomes signaled, the kernel posts `req`'s OVERLAPPED to the
+ * loop's IOCP, as if by PostQueuedCompletionStatus. Issue the I/O on `req`
+ * first. The packet is one-shot: re-arm it for each new request.
+ *
+ * Like a real wait, this consumes an auto-reset event's signal. If `target`
+ * is already signaled, a packet is still queued, so no special case is
+ * needed here.
+ */
+void uv__wait_packet_arm(uv_loop_t* loop,
+                         HANDLE packet,
+                         HANDLE target,
+                         uv_req_t* req) {
+  NTSTATUS status;
+  BOOLEAN signaled;
+
+  status = pNtAssociateWaitCompletionPacket(packet,
+                                            loop->iocp,
+                                            target,
+                                            NULL,
+                                            &req->u.io.overlapped,
+                                            STATUS_SUCCESS,
+                                            0,
+                                            &signaled);
+  if (status != STATUS_SUCCESS)
+    uv_fatal_error(pRtlNtStatusToDosError(status),
+                   "NtAssociateWaitCompletionPacket");
+}
+
+
+/* Returns 1 if the armed packet was cancelled or removed from the IOCP, so its
+ * req will not be delivered. Returns 0 if the req was or will be delivered:
+ * STATUS_PENDING means the wait is completing concurrently, and
+ * STATUS_CANCELLED means the packet was already dequeued (and may be sitting
+ * in the loop's pending req list). Never blocks. */
+int uv__wait_packet_cancel(HANDLE packet) {
+  return pNtCancelWaitCompletionPacket(packet, TRUE) == STATUS_SUCCESS;
+}
+
+
+void uv__wait_packet_close(HANDLE packet) {
+  CloseHandle(packet);
+}
+
+
 void uv__loop_close(uv_loop_t* loop) {
   uv__loop_internal_fields_t* lfields;
   size_t i;

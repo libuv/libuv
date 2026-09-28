@@ -36,6 +36,9 @@ sNtQueryDirectoryFile pNtQueryDirectoryFile;
 sNtQuerySystemInformation pNtQuerySystemInformation;
 sNtQueryInformationProcess pNtQueryInformationProcess;
 sNtCreateFile pNtCreateFile;
+sNtCreateWaitCompletionPacket pNtCreateWaitCompletionPacket;
+sNtAssociateWaitCompletionPacket pNtAssociateWaitCompletionPacket;
+sNtCancelWaitCompletionPacket pNtCancelWaitCompletionPacket;
 
 /* Powrprof.dll function pointer */
 sPowerRegisterSuspendResumeNotification pPowerRegisterSuspendResumeNotification;
@@ -72,6 +75,9 @@ void uv__winapi_init(void) {
     sNtQuerySystemInformation pNtQuerySystemInformation;
     sNtQueryInformationProcess pNtQueryInformationProcess;
     sNtCreateFile pNtCreateFile;
+    sNtCreateWaitCompletionPacket pNtCreateWaitCompletionPacket;
+    sNtAssociateWaitCompletionPacket pNtAssociateWaitCompletionPacket;
+    sNtCancelWaitCompletionPacket pNtCancelWaitCompletionPacket;
     sPowerRegisterSuspendResumeNotification pPowerRegisterSuspendResumeNotification;
     sProcessPrng pProcessPrng;
     sSetWinEventHook pSetWinEventHook;
@@ -138,6 +144,24 @@ void uv__winapi_init(void) {
   u.proc = GetProcAddress(ntdll_module, "NtCreateFile");
   pNtCreateFile = u.pNtCreateFile;
   if (pNtCreateFile == NULL) {
+    uv_fatal_error(GetLastError(), "GetProcAddress");
+  }
+
+  u.proc = GetProcAddress(ntdll_module, "NtCreateWaitCompletionPacket");
+  pNtCreateWaitCompletionPacket = u.pNtCreateWaitCompletionPacket;
+  if (pNtCreateWaitCompletionPacket == NULL) {
+    uv_fatal_error(GetLastError(), "GetProcAddress");
+  }
+
+  u.proc = GetProcAddress(ntdll_module, "NtAssociateWaitCompletionPacket");
+  pNtAssociateWaitCompletionPacket = u.pNtAssociateWaitCompletionPacket;
+  if (pNtAssociateWaitCompletionPacket == NULL) {
+    uv_fatal_error(GetLastError(), "GetProcAddress");
+  }
+
+  u.proc = GetProcAddress(ntdll_module, "NtCancelWaitCompletionPacket");
+  pNtCancelWaitCompletionPacket = u.pNtCancelWaitCompletionPacket;
+  if (pNtCancelWaitCompletionPacket == NULL) {
     uv_fatal_error(GetLastError(), "GetProcAddress");
   }
 

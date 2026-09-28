@@ -4698,6 +4698,26 @@ typedef NTSTATUS (NTAPI *sNtCreateFile)
                   PVOID EaBuffer,
                   ULONG EaLength);
 
+typedef NTSTATUS (NTAPI *sNtCreateWaitCompletionPacket)
+                 (PHANDLE WaitCompletionPacketHandle,
+                  ACCESS_MASK DesiredAccess,
+                  PVOID ObjectAttributes /* always NULL in libuv */);
+
+typedef NTSTATUS (NTAPI *sNtAssociateWaitCompletionPacket)
+                 (HANDLE WaitCompletionPacketHandle,
+                  HANDLE IoCompletionHandle,
+                  HANDLE TargetObjectHandle,
+                  PVOID KeyContext,
+                  PVOID ApcContext,
+                  NTSTATUS IoStatus,
+                  ULONG_PTR IoStatusInformation,
+                  PBOOLEAN AlreadySignaled);
+
+typedef NTSTATUS (NTAPI *sNtCancelWaitCompletionPacket)
+                 (HANDLE WaitCompletionPacketHandle,
+                  BOOLEAN RemoveSignaledPacket);
+
+
 /*
  * Kernel32 headers
  */
@@ -4858,6 +4878,9 @@ extern sNtQueryDirectoryFile pNtQueryDirectoryFile;
 extern sNtQuerySystemInformation pNtQuerySystemInformation;
 extern sNtQueryInformationProcess pNtQueryInformationProcess;
 extern sNtCreateFile pNtCreateFile;
+extern sNtCreateWaitCompletionPacket pNtCreateWaitCompletionPacket;
+extern sNtAssociateWaitCompletionPacket pNtAssociateWaitCompletionPacket;
+extern sNtCancelWaitCompletionPacket pNtCancelWaitCompletionPacket;
 
 /* Powrprof.dll function pointer */
 extern sPowerRegisterSuspendResumeNotification pPowerRegisterSuspendResumeNotification;
