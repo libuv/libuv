@@ -283,6 +283,11 @@ void uv__wait_packet_arm(uv_loop_t* loop,
                          HANDLE packet,
                          HANDLE target,
                          uv_req_t* req);
+void uv__wait_packet_associate(uv_loop_t* loop,
+                               HANDLE packet,
+                               HANDLE target,
+                               void* key,
+                               OVERLAPPED* overlapped);
 int uv__wait_packet_cancel(HANDLE packet);
 void uv__wait_packet_close(HANDLE packet);
 

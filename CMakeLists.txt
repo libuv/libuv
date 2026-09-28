@@ -565,6 +565,7 @@ if(LIBUV_BUILD_TESTS)
     test/benchmark-spawn.c
     test/benchmark-tcp-write-batch.c
     test/benchmark-thread.c
+    test/benchmark-timer-precision.c
     test/benchmark-udp-pummel.c
     test/blackhole-server.c
     test/echo-server.c
