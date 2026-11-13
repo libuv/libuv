@@ -173,6 +173,14 @@ TEST_IMPL(thread_name_threadpool) {
   RETURN_SKIP("API not available on this platform");
 #endif
   uv_work_t req;
+  char buf[16];
+
+  /* Set the pool to MAX_THREADS workers, whatever UV_THREADPOOL_SIZE is
+   * set to: with fewer, the test never sees MAX_THREADS distinct workers
+   * and times out. */
+  snprintf(buf, sizeof(buf), "%d", MAX_THREADS);
+  ASSERT_OK(uv_os_setenv("UV_THREADPOOL_SIZE", buf));
+
   loop = uv_default_loop();
   // Just to make sure all workers will be executed
   // with the correct thread name
