@@ -99,6 +99,20 @@ TEST_IMPL(tmpdir) {
   len = sizeof(exact) - 1;
   ASSERT_EQ(UV_ENOBUFS, uv_os_tmpdir(exact, &len));
   ASSERT_EQ(5, len);
+
+  /* Test that all trailing slashes are removed, but the root / is left as
+   * is. */
+  ASSERT_OK(uv_os_setenv("TMPDIR", "/tmp//"));
+  len = sizeof(tmpdir);
+  ASSERT_OK(uv_os_tmpdir(tmpdir, &len));
+  ASSERT_EQ(4, len);
+  ASSERT_STR_EQ("/tmp", tmpdir);
+
+  ASSERT_OK(uv_os_setenv("TMPDIR", "/"));
+  len = sizeof(tmpdir);
+  ASSERT_OK(uv_os_tmpdir(tmpdir, &len));
+  ASSERT_EQ(1, len);
+  ASSERT_STR_EQ("/", tmpdir);
 #endif
 
   return 0;

@@ -1330,7 +1330,7 @@ return_buffer:
   len = strlen(buf);
 
   /* The returned directory should not have a trailing slash. */
-  if (len > 1 && buf[len - 1] == '/') {
+  while (len > 1 && buf[len - 1] == '/') {
     len--;
   }
 
