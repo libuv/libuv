@@ -181,8 +181,12 @@ int uv_uptime(double* uptime) {
   size_t size = sizeof(info);
   static int which[] = {CTL_KERN, KERN_BOOTTIME};
 
-  if (sysctl(which, ARRAY_SIZE(which), &info, &size, NULL, 0))
-    return UV__ERR(errno);
+  if (sysctl(which, ARRAY_SIZE(which), &info, &size, NULL, 0)) {
+    if (errno != EPERM)
+      return UV__ERR(errno);
+    *uptime = uv__hrtime(UV_CLOCK_FAST) / 1000000000;
+    return 0;
+  }
 
   now = time(NULL);
   *uptime = now - info.tv_sec;
