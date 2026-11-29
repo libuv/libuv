@@ -55,8 +55,7 @@ API
 
     Bind the pipe to a file path (Unix) or a name (Windows).
 
-    Does not support Linux abstract namespace sockets,
-    unlike :c:func:`uv_pipe_bind2`.
+    Use :c:func:`uv_pipe_bind2` to specify a Linux abstract socket name.
 
     Alias for ``uv_pipe_bind2(handle, name, strlen(name), 0)``.
 
@@ -73,6 +72,10 @@ API
 
     Supports Linux abstract namespace sockets. ``namelen`` must include
     the leading nul byte but not the trailing nul byte.
+
+    On Linux, pass a non-NULL ``name`` and a ``namelen`` of zero to let
+    the kernel assign an abstract socket name. Use :c:func:`uv_pipe_getsockname`
+    to retrieve the assigned name.
 
     .. versionadded:: 1.46.0
 
