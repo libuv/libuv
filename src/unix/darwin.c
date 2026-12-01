@@ -176,17 +176,12 @@ int uv_resident_set_memory(size_t* rss) {
 
 
 int uv_uptime(double* uptime) {
-  time_t now;
-  struct timeval info;
-  size_t size = sizeof(info);
-  static int which[] = {CTL_KERN, KERN_BOOTTIME};
+  struct timespec t;
 
-  if (sysctl(which, ARRAY_SIZE(which), &info, &size, NULL, 0))
+  if (clock_gettime(CLOCK_MONOTONIC, &t))
     return UV__ERR(errno);
 
-  now = time(NULL);
-  *uptime = now - info.tv_sec;
-
+  *uptime = t.tv_sec + t.tv_nsec / 1e9;
   return 0;
 }
 
