@@ -220,6 +220,136 @@ TEST_IMPL(tty_raw) {
   return 0;
 }
 
+static int tty_sigwinch_count;
+
+static void tty_sigwinch_alloc(uv_handle_t* handle,
+                               size_t size,
+                               uv_buf_t* buf) {
+  static char slab[64];
+  buf->base = slab;
+  buf->len = sizeof(slab);
+}
+
+static void tty_sigwinch_read(uv_stream_t* stream,
+                              ssize_t nread,
+                              const uv_buf_t* buf) {
+  ASSERT_GE(nread, 0);
+}
+
+static void tty_sigwinch_cb(uv_signal_t* handle, int signum) {
+  ASSERT_EQ(SIGWINCH, signum);
+  tty_sigwinch_count++;
+}
+
+static void tty_sigwinch_timer_cb(uv_timer_t* timer) {
+  uv_stop(timer->loop);
+}
+
+static void tty_sigwinch_inject(HANDLE conin, COORD size) {
+  INPUT_RECORD record;
+  DWORD written;
+
+  memset(&record, 0, sizeof(record));
+  record.EventType = WINDOW_BUFFER_SIZE_EVENT;
+  record.Event.WindowBufferSizeEvent.dwSize = size;
+  ASSERT(WriteConsoleInputW(conin, &record, 1, &written));
+  ASSERT_EQ(1, written);
+}
+
+static void tty_sigwinch_run(uv_loop_t* loop, uv_timer_t* timer) {
+  ASSERT_OK(uv_timer_start(timer, tty_sigwinch_timer_cb, 250, 0));
+  ASSERT_NE(0, uv_run(loop, UV_RUN_DEFAULT));
+}
+
+TEST_IMPL(tty_sigwinch_resize_record) {
+  uv_loop_t* loop = uv_default_loop();
+  CONSOLE_SCREEN_BUFFER_INFO info;
+  uv_signal_t sigwinch;
+  uv_timer_t timer;
+  uv_tty_t tty_in;
+  uv_tty_t tty_out;
+  HANDLE conin;
+  HANDLE conout;
+  DWORD mode;
+  int ttyin_fd;
+  int ttyout_fd;
+  int before;
+  int width;
+  int height;
+
+  conin = CreateFileA("conin$",
+                      GENERIC_READ | GENERIC_WRITE,
+                      FILE_SHARE_READ | FILE_SHARE_WRITE,
+                      NULL,
+                      OPEN_EXISTING,
+                      FILE_ATTRIBUTE_NORMAL,
+                      NULL);
+  ASSERT_PTR_NE(conin, INVALID_HANDLE_VALUE);
+  conout = CreateFileA("conout$",
+                       GENERIC_READ | GENERIC_WRITE,
+                       FILE_SHARE_READ | FILE_SHARE_WRITE,
+                       NULL,
+                       OPEN_EXISTING,
+                       FILE_ATTRIBUTE_NORMAL,
+                       NULL);
+  ASSERT_PTR_NE(conout, INVALID_HANDLE_VALUE);
+  ASSERT(GetConsoleScreenBufferInfo(conout, &info));
+
+  /* conhost merges a resize record into a queued one, so start empty. */
+  ASSERT(FlushConsoleInputBuffer(conin));
+
+  ttyin_fd = _open_osfhandle((intptr_t) conin, 0);
+  ASSERT_GE(ttyin_fd, 0);
+  ttyout_fd = _open_osfhandle((intptr_t) conout, 0);
+  ASSERT_GE(ttyout_fd, 0);
+
+  ASSERT_OK(uv_tty_init(loop, &tty_in, ttyin_fd, 1));
+  ASSERT_OK(uv_tty_init(loop, &tty_out, ttyout_fd, 0));
+  ASSERT_OK(uv_tty_set_mode(&tty_in, UV_TTY_MODE_RAW));
+  ASSERT_OK(uv_read_start((uv_stream_t*) &tty_in,
+                          tty_sigwinch_alloc,
+                          tty_sigwinch_read));
+
+  /* conhost only queues resize records while a SIGWINCH watcher exists. */
+  ASSERT(GetConsoleMode(conin, &mode));
+  ASSERT_EQ(0, mode & ENABLE_WINDOW_INPUT);
+  ASSERT_OK(uv_signal_init(loop, &sigwinch));
+  ASSERT_OK(uv_signal_start(&sigwinch, tty_sigwinch_cb, SIGWINCH));
+  ASSERT(GetConsoleMode(conin, &mode));
+  ASSERT_NE(0, mode & ENABLE_WINDOW_INPUT);
+  ASSERT_OK(uv_timer_init(loop, &timer));
+
+  /* A resize record is reported even when the size matches: conhost merges
+   * queued records, so it may be all that is left of a resize that went back
+   * to the original size. */
+  tty_sigwinch_count = 0;
+  tty_sigwinch_inject(conin, info.dwSize);
+  tty_sigwinch_run(loop, &timer);
+  ASSERT_GE(tty_sigwinch_count, 1);
+
+  /* Asking for the size does not make a pending record any less of a
+   * change: another part of the program may still be waiting for it. */
+  before = tty_sigwinch_count;
+  tty_sigwinch_inject(conin, info.dwSize);
+  ASSERT_OK(uv_tty_get_winsize(&tty_out, &width, &height));
+  tty_sigwinch_run(loop, &timer);
+  ASSERT_GT(tty_sigwinch_count, before);
+
+  ASSERT_OK(uv_signal_stop(&sigwinch));
+  ASSERT(GetConsoleMode(conin, &mode));
+  ASSERT_EQ(0, mode & ENABLE_WINDOW_INPUT);
+
+  uv_close((uv_handle_t*) &tty_in, NULL);
+  uv_close((uv_handle_t*) &tty_out, NULL);
+  uv_close((uv_handle_t*) &sigwinch, NULL);
+  uv_close((uv_handle_t*) &timer, NULL);
+  ASSERT_OK(uv_run(loop, UV_RUN_DEFAULT));
+
+  uv_tty_reset_mode();
+  MAKE_VALGRIND_HAPPY(loop);
+  return 0;
+}
+
 TEST_IMPL(tty_empty_write) {
   int r;
   int ttyout_fd;

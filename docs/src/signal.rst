@@ -20,14 +20,20 @@ Reception of some signals is emulated:
   program is given approximately 10 seconds to perform cleanup. After that
   Windows will unconditionally terminate it.
 
-* SIGWINCH is raised whenever libuv detects that the console has been
-  resized. When a libuv app is running under a console emulator, or when a
-  32-bit libuv app is running on 64-bit system, SIGWINCH will be emulated. In
-  such cases SIGWINCH signals may not always be delivered in a timely manner.
-  For a writable :c:type:`uv_tty_t` handle libuv will only detect size changes
-  when the cursor is moved. When a readable :c:type:`uv_tty_t` handle is used,
-  resizing of the console buffer will be detected only if the handle is in raw
-  mode and is being read.
+* SIGWINCH is raised whenever libuv detects that the console may have been
+  resized while a SIGWINCH watcher is active; as on Unix, earlier resizes are
+  not reported. The size can be the same as before (for example after
+  a resize that went back to the original size, which can still reflow the
+  console contents), so the handler should call :c:func:`uv_tty_get_winsize`
+  and redraw as needed. Resizes are detected in two ways: from the console
+  window, which only exists with the classic console host (conhost), and
+  from console input while a readable :c:type:`uv_tty_t` handle is in raw
+  mode and is being read. Under a pseudo console (ConPTY), which is used by
+  Windows Terminal and most other modern terminals, and when a 32-bit libuv
+  app is running on 64-bit system, only the second is available, so a
+  program that does not read the console in raw mode does not get SIGWINCH.
+  Resizes reported from the console window may be delayed by up to about
+  100 ms, and one that is undone within that time is not reported.
 
 * Watchers for other signals can be successfully created, but these signals
   are never received. These signals are: `SIGILL`, `SIGABRT`, `SIGFPE`, `SIGSEGV`,
@@ -39,6 +45,11 @@ Reception of some signals is emulated:
 .. versionchanged:: 1.15.0 SIGWINCH support on Windows was improved.
 .. versionchanged:: 1.31.0 32-bit libuv SIGWINCH support on 64-bit Windows was
                            rolled back to old implementation.
+.. versionchanged:: 1.54.0 SIGWINCH is no longer suppressed on Windows when
+                           the console size is unchanged after a resize
+                           notification from the console input, and raw mode
+                           only sets ``ENABLE_WINDOW_INPUT`` while a SIGWINCH
+                           watcher is active.
 
 Unix notes
 ----------
