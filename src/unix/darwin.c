@@ -176,7 +176,12 @@ int uv_resident_set_memory(size_t* rss) {
 
 
 int uv_uptime(double* uptime) {
-  *uptime = uv__hrtime(UV_CLOCK_FAST) / 1000000000;
+  struct timespec t;
+
+  if (clock_gettime(CLOCK_MONOTONIC, &t))
+    return UV__ERR(errno);
+
+  *uptime = t.tv_sec + t.tv_nsec / 1e9;
   return 0;
 }
 
