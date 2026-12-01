@@ -236,6 +236,16 @@ static void pipe_cancel_setup(uv_loop_t* loop, int pipe_flags, int ipc) {
                          3 * sizeof(pipe_cancel_buf_data) / 4,
                          sizeof(pipe_cancel_buf_data) / 4);
 
+  if (ipc) {
+    /* Fill the socket before queuing requests. On Windows, uv_try_write()
+     * returns UV_EAGAIN immediately for named pipes, so the subsequent
+     * uv_write() requests fill the pipe. */
+    do
+      r = uv_try_write((uv_stream_t*) &pipe_cancel_writer, bufs, 1);
+    while (r > 0);
+    ASSERT_EQ(UV_EAGAIN, r);
+  }
+
   /* Queue many writes to fill the pipe buffer. Alternate between single-buffer
    * and multi-buffer writes so the latter exercise the coalesced write path
    * on Windows. */
