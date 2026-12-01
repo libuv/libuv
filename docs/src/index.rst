@@ -46,7 +46,7 @@ Documentation
    design
    api
    guide
-   upgrading
+   freertos
 
 
 Downloads

@@ -121,8 +121,6 @@ NTSTATUS uv__RtlUnicodeStringInit(
     return;                                                                 \
   }
 
-#define NSEC_PER_TICK 100
-#define TICKS_PER_SEC ((int64_t) 1e9 / NSEC_PER_TICK)
 static const int64_t WIN_TO_UNIX_TICK_OFFSET = 11644473600 * TICKS_PER_SEC;
 
 static void uv__filetime_to_timespec(uv_timespec_t *ts, int64_t filetime) {
@@ -3167,6 +3165,7 @@ static void fs__statfs(uv_fs_t* req) {
   stat_fs->f_bavail = info.CallerAvailableAllocationUnits.QuadPart;
   stat_fs->f_files = 0;
   stat_fs->f_ffree = 0;
+  memset(stat_fs->f_spare, 0, sizeof(stat_fs->f_spare));
   req->ptr = stat_fs;
   req->flags |= UV_FS_FREE_PTR;
   SET_REQ_RESULT(req, 0);

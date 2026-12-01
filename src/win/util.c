@@ -69,6 +69,7 @@ extern BOOLEAN NTAPI SystemFunction036(PVOID Buffer, ULONG BufferLength);
 /* Cached copy of the process title, plus a mutex guarding it. */
 static char *process_title;
 static CRITICAL_SECTION process_title_lock;
+static int process_title_lock_initialized;
 
 /* Frequency of the high-resolution clock. */
 static uint64_t hrtime_frequency_ = 0;
@@ -87,6 +88,7 @@ void uv__util_init(void) {
 
   /* Initialize process title access mutex. */
   InitializeCriticalSection(&process_title_lock);
+  process_title_lock_initialized = 1;
 
   /* Retrieve high-resolution timer frequency
    * and precompute its reciprocal.
@@ -343,6 +345,11 @@ char** uv_setup_args(int argc, char** argv) {
 
 
 void uv__process_title_cleanup(void) {
+  uv__free(process_title);
+  process_title = NULL;
+
+  if (process_title_lock_initialized)
+    DeleteCriticalSection(&process_title_lock);
 }
 
 
@@ -672,15 +679,17 @@ int uv_interface_addresses(uv_interface_address_t** addresses_ptr,
   flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST |
     GAA_FLAG_SKIP_DNS_SERVER;
 
-  /* Fetch the size of the adapters reported by windows, and then get the list
-   * itself. */
-  win_address_buf_size = 0;
-  win_address_buf = NULL;
+  /* Use Microsoft's recommended ~15 KB buffer to avoid a size query. */
+  win_address_buf_size = 15 * 1024;
+  win_address_buf = uv__malloc(win_address_buf_size);
+  /* Fall back to a size query if the initial allocation fails. */
+  if (win_address_buf == NULL)
+    win_address_buf_size = 0;
 
   for (;;) {
     ULONG r;
 
-    /* If win_address_buf is 0, then GetAdaptersAddresses will fail with.
+    /* If win_address_buf is 0 or too small, GetAdaptersAddresses will fail with
      * ERROR_BUFFER_OVERFLOW, and the required buffer size will be stored in
      * win_address_buf_size. */
     r = GetAdaptersAddresses(AF_UNSPEC,
@@ -870,7 +879,6 @@ int uv_interface_addresses(uv_interface_address_t** addresses_ptr,
 
 int uv_getrusage(uv_rusage_t *uv_rusage) {
   FILETIME create_time, exit_time, kernel_time, user_time;
-  SYSTEMTIME kernel_system_time, user_system_time;
   PROCESS_MEMORY_COUNTERS mem_counters;
   IO_COUNTERS io_counters;
   int ret;
@@ -880,16 +888,6 @@ int uv_getrusage(uv_rusage_t *uv_rusage) {
                         &exit_time,
                         &kernel_time,
                         &user_time);
-  if (ret == 0) {
-    return uv_translate_sys_error(GetLastError());
-  }
-
-  ret = FileTimeToSystemTime(&kernel_time, &kernel_system_time);
-  if (ret == 0) {
-    return uv_translate_sys_error(GetLastError());
-  }
-
-  ret = FileTimeToSystemTime(&user_time, &user_system_time);
   if (ret == 0) {
     return uv_translate_sys_error(GetLastError());
   }
@@ -908,15 +906,8 @@ int uv_getrusage(uv_rusage_t *uv_rusage) {
 
   memset(uv_rusage, 0, sizeof(*uv_rusage));
 
-  uv_rusage->ru_utime.tv_sec = user_system_time.wHour * 3600 +
-                               user_system_time.wMinute * 60 +
-                               user_system_time.wSecond;
-  uv_rusage->ru_utime.tv_usec = user_system_time.wMilliseconds * 1000;
-
-  uv_rusage->ru_stime.tv_sec = kernel_system_time.wHour * 3600 +
-                               kernel_system_time.wMinute * 60 +
-                               kernel_system_time.wSecond;
-  uv_rusage->ru_stime.tv_usec = kernel_system_time.wMilliseconds * 1000;
+  uv__filetime_to_timeval(&user_time, &uv_rusage->ru_utime);
+  uv__filetime_to_timeval(&kernel_time, &uv_rusage->ru_stime);
 
   uv_rusage->ru_majflt = (uint64_t) mem_counters.PageFaultCount;
   uv_rusage->ru_maxrss = (uint64_t) mem_counters.PeakWorkingSetSize / 1024;
@@ -930,7 +921,6 @@ int uv_getrusage(uv_rusage_t *uv_rusage) {
 
 int uv_getrusage_thread(uv_rusage_t* uv_rusage) {
   FILETIME create_time, exit_time, kernel_time, user_time;
-  SYSTEMTIME kernel_system_time, user_system_time;
   int ret;
 
   ret = GetThreadTimes(GetCurrentThread(),
@@ -942,27 +932,10 @@ int uv_getrusage_thread(uv_rusage_t* uv_rusage) {
     return uv_translate_sys_error(GetLastError());
   }
 
-  ret = FileTimeToSystemTime(&kernel_time, &kernel_system_time);
-  if (ret == 0) {
-    return uv_translate_sys_error(GetLastError());
-  }
-
-  ret = FileTimeToSystemTime(&user_time, &user_system_time);
-  if (ret == 0) {
-    return uv_translate_sys_error(GetLastError());
-  }
-
   memset(uv_rusage, 0, sizeof(*uv_rusage));
 
-  uv_rusage->ru_utime.tv_sec = user_system_time.wHour * 3600 +
-                               user_system_time.wMinute * 60 +
-                               user_system_time.wSecond;
-  uv_rusage->ru_utime.tv_usec = user_system_time.wMilliseconds * 1000;
-
-  uv_rusage->ru_stime.tv_sec = kernel_system_time.wHour * 3600 +
-                               kernel_system_time.wMinute * 60 +
-                               kernel_system_time.wSecond;
-  uv_rusage->ru_stime.tv_usec = kernel_system_time.wMilliseconds * 1000;
+  uv__filetime_to_timeval(&user_time, &uv_rusage->ru_utime);
+  uv__filetime_to_timeval(&kernel_time, &uv_rusage->ru_stime);
 
   return 0;
 }

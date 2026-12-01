@@ -272,9 +272,6 @@ static int (*uv__mkostemp)(char*, int);
 
 
 static void uv__mkostemp_initonce(void) {
-  /* z/os doesn't have RTLD_DEFAULT but that's okay
-   * because it doesn't have mkostemp(O_CLOEXEC) either.
-   */
 #ifdef RTLD_DEFAULT
   uv__mkostemp = (int (*)(char*, int)) dlsym(RTLD_DEFAULT, "mkostemp");
 
@@ -290,9 +287,6 @@ static void uv__mkostemp_initonce(void) {
 static int uv__fs_mkstemp(uv_fs_t* req) {
   static uv_once_t once = UV_ONCE_INIT;
   int r;
-#ifdef O_CLOEXEC
-  static _Atomic int no_cloexec_support;
-#endif
   static const char pattern[] = "XXXXXX";
   static const size_t pattern_size = sizeof(pattern) - 1;
   char* path;
@@ -301,38 +295,21 @@ static int uv__fs_mkstemp(uv_fs_t* req) {
   path = (char*) req->path;
   path_length = strlen(path);
 
-  /* EINVAL can be returned for 2 reasons:
-      1. The template's last 6 characters were not XXXXXX
-      2. open() didn't support O_CLOEXEC
-     We want to avoid going to the fallback path in case
-     of 1, so it's manually checked before. */
+  /* EINVAL can be returned for if he template's last 6 characters
+     were not XXXXXX. We want to avoid going to the fallback path
+     in that case, so it's manually checked before. */
   if (path_length < pattern_size ||
       strcmp(path + path_length - pattern_size, pattern)) {
     errno = EINVAL;
     r = -1;
-    goto clobber;
+    goto out;
   }
 
   uv_once(&once, uv__mkostemp_initonce);
-
-#ifdef O_CLOEXEC
-  if (atomic_load_explicit(&no_cloexec_support, memory_order_relaxed) == 0 &&
-      uv__mkostemp != NULL) {
+  if (uv__mkostemp != NULL) {
     r = uv__mkostemp(path, O_CLOEXEC);
-
-    if (r >= 0)
-      return r;
-
-    /* If mkostemp() returns EINVAL, it means the kernel doesn't
-       support O_CLOEXEC, so we just fallback to mkstemp() below. */
-    if (errno != EINVAL)
-      goto clobber;
-
-    /* We set the static variable so that next calls don't even
-       try to use mkostemp. */
-    atomic_store_explicit(&no_cloexec_support, 1, memory_order_relaxed);
+    goto out;
   }
-#endif  /* O_CLOEXEC */
 
   if (req->cb != NULL)
     uv_rwlock_rdlock(&req->loop->cloexec_lock);
@@ -352,7 +329,7 @@ static int uv__fs_mkstemp(uv_fs_t* req) {
   if (req->cb != NULL)
     uv_rwlock_rdunlock(&req->loop->cloexec_lock);
 
-clobber:
+out:
   if (r < 0)
     path[0] = '\0';
   return r;
@@ -614,8 +591,10 @@ static int uv__fs_opendir(uv_fs_t* req) {
   uv_dir_t* dir;
 
   dir = uv__malloc(sizeof(*dir));
-  if (dir == NULL)
+  if (dir == NULL) {
+    errno = ENOMEM;
     goto error;
+  }
 
   dir->dir = opendir(req->path);
   if (dir->dir == NULL)
@@ -658,8 +637,10 @@ static int uv__fs_readdir(uv_fs_t* req) {
     dirent = &dir->dirents[dirent_idx];
     dirent->name = uv__strdup(res->d_name);
 
-    if (dirent->name == NULL)
+    if (dirent->name == NULL) {
+      errno = ENOMEM;
       goto error;
+    }
 
     dirent->type = uv__fs_get_dirent_type(res);
     ++dirent_idx;
@@ -735,6 +716,7 @@ static int uv__fs_statfs(uv_fs_t* req) {
 #else
   stat_fs->f_frsize = buf.f_bsize;
 #endif
+  memset(stat_fs->f_spare, 0, sizeof(stat_fs->f_spare));
   req->ptr = stat_fs;
   return 0;
 }
@@ -1065,7 +1047,7 @@ static int uv__fs_sendfile(uv_fs_t* req) {
 
 #ifdef __linux__
     r = uv__fs_try_copy_file_range(in_fd, &off, out_fd, len);
-    try_sendfile = (r == -1 && errno == ENOSYS);
+    try_sendfile = (r == -1 && (errno == EINVAL || errno == ENOSYS));
 #endif
 
     if (try_sendfile)
@@ -1274,6 +1256,22 @@ static int uv__fs_copyfile(uv_fs_t* req) {
     goto out;
   }
 
+  /* The destination gets the source's timestamps once the data is copied,
+   * see below.
+   */
+#if defined(__APPLE__)
+  times[0] = src_statsbuf.st_atimespec;
+  times[1] = src_statsbuf.st_mtimespec;
+#elif defined(_AIX)
+  times[0].tv_sec = src_statsbuf.st_atime;
+  times[0].tv_nsec = src_statsbuf.st_atime_n;
+  times[1].tv_sec = src_statsbuf.st_mtime;
+  times[1].tv_nsec = src_statsbuf.st_mtime_n;
+#else
+  times[0] = src_statsbuf.st_atim;
+  times[1] = src_statsbuf.st_mtim;
+#endif
+
   dst_flags = O_WRONLY | O_CREAT;
 
   if (req->flags & UV_FS_COPYFILE_EXCL)
@@ -1326,24 +1324,6 @@ static int uv__fs_copyfile(uv_fs_t* req) {
       err = 0;
     }
   }
-
-  /**
-   * Change the timestamps of the destination file to match the source file.
-   */
-#if defined(__APPLE__)
-  times[0] = src_statsbuf.st_atimespec;
-  times[1] = src_statsbuf.st_mtimespec;
-#elif defined(_AIX)
-  times[0].tv_sec = src_statsbuf.st_atime;
-  times[0].tv_nsec = src_statsbuf.st_atime_n;
-  times[1].tv_sec = src_statsbuf.st_mtime;
-  times[1].tv_nsec = src_statsbuf.st_mtime_n;
-#else
-  times[0] = src_statsbuf.st_atim;
-  times[1] = src_statsbuf.st_mtim;
-#endif
-
-  (void) futimens(dstfd, times);
 
   /*
    * Change the ownership and permissions of the destination file to match the
@@ -1412,10 +1392,17 @@ static int uv__fs_copyfile(uv_fs_t* req) {
   }
 
 out:
-  if (err < 0)
+  if (err < 0) {
     result = err;
-  else
+  } else {
     result = 0;
+    /* Change the timestamps of the destination file to match the source file.
+     * This is done last because writing to the destination file updates its
+     * modification time. `cp -p` does not care about errors here, so we
+     * don't either.
+     */
+    (void) futimens(dstfd, times);
+  }
 
   /* Close the source file. */
   err = uv__close_nocheckstdio(srcfd);

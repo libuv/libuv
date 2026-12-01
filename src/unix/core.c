@@ -78,6 +78,8 @@ extern char** environ;
 # include <sys/param.h>
 # if defined(__FreeBSD__)
 #  include <sys/cpuset.h>
+# endif
+# if defined(__DragonFly__) || defined(__FreeBSD__) || defined(__OpenBSD__)
 #  define uv__accept4 accept4
 # endif
 # if defined(__NetBSD__)
@@ -849,7 +851,6 @@ static void uv__run_pending(uv_loop_t* loop) {
   while (!uv__queue_empty(&pq)) {
     q = uv__queue_head(&pq);
     uv__queue_remove(q);
-    uv__queue_init(q);
     w = uv__queue_data(q, uv__io_t, pending_queue);
     uv__io_cb(loop, w, POLLOUT);
   }
@@ -1019,7 +1020,6 @@ void uv__io_stop(uv_loop_t* loop, uv__io_t* w, unsigned int events) {
 
   if (w->pevents == 0) {
     uv__queue_remove(&w->watcher_queue);
-    uv__queue_init(&w->watcher_queue);
     w->events = 0;
 
     if (w == loop->watchers[w->fd]) {
@@ -1195,7 +1195,6 @@ int uv_getrusage_thread(uv_rusage_t* rusage) {
 
 
 int uv__open_cloexec(const char* path, int flags) {
-#if defined(O_CLOEXEC)
   int fd;
 
   fd = open(path, flags | O_CLOEXEC);
@@ -1203,22 +1202,6 @@ int uv__open_cloexec(const char* path, int flags) {
     return UV__ERR(errno);
 
   return fd;
-#else  /* O_CLOEXEC */
-  int err;
-  int fd;
-
-  fd = open(path, flags);
-  if (fd == -1)
-    return UV__ERR(errno);
-
-  err = uv__cloexec(fd, 1);
-  if (err) {
-    uv__close(fd);
-    return err;
-  }
-
-  return fd;
-#endif  /* O_CLOEXEC */
 }
 
 
@@ -1248,28 +1231,29 @@ int uv__slurp(const char* filename, char* buf, size_t len) {
 }
 
 
+/* TODO(bnoordhuis) dup3() exists on macOS 27 but not on older versions. */
 int uv__dup2_cloexec(int oldfd, int newfd) {
-#if defined(__FreeBSD__) || defined(__NetBSD__) || defined(__linux__)
+#if defined(_AIX) || defined(__APPLE__) || defined(__PASE__) || defined(__MVS__)
+ int err;
+ int r;
+
+ r = dup2(oldfd, newfd);  /* Never retry. */
+ if (r == -1)
+   return UV__ERR(errno);
+
+ err = uv__cloexec(newfd, 1);
+ if (err != 0) {
+   uv__close(newfd);
+   return err;
+ }
+
+ return r;
+#else
   int r;
 
   r = dup3(oldfd, newfd, O_CLOEXEC);
   if (r == -1)
     return UV__ERR(errno);
-
-  return r;
-#else
-  int err;
-  int r;
-
-  r = dup2(oldfd, newfd);  /* Never retry. */
-  if (r == -1)
-    return UV__ERR(errno);
-
-  err = uv__cloexec(newfd, 1);
-  if (err != 0) {
-    uv__close(newfd);
-    return err;
-  }
 
   return r;
 #endif
@@ -1345,14 +1329,14 @@ int uv_os_tmpdir(char* buffer, size_t* size) {
 return_buffer:
   len = strlen(buf);
 
-  if (len >= *size) {
-    *size = len + 1;
-    return UV_ENOBUFS;
-  }
-
   /* The returned directory should not have a trailing slash. */
   if (len > 1 && buf[len - 1] == '/') {
     len--;
+  }
+
+  if (len >= *size) {
+    *size = len + 1;
+    return UV_ENOBUFS;
   }
 
   memcpy(buffer, buf, len + 1);

@@ -42,6 +42,8 @@ static int close_cb_called;
 static int fs_event_created;
 static int fs_event_removed;
 static int fs_event_cb_called;
+static int fs_event_immediate_cb_called;
+static int fs_event_in_cb_cb_called;
 #if defined(PATH_MAX)
 static char fs_event_filename[PATH_MAX];
 #else
@@ -363,6 +365,46 @@ static void fs_event_cb_file(uv_fs_event_t* handle, const char* filename,
   uv_close((uv_handle_t*)handle, close_cb);
 }
 
+static void fs_event_cb_file_immediate(uv_fs_event_t* handle,
+                                       const char* filename,
+                                       int events,
+                                       int status) {
+  ++fs_event_immediate_cb_called;
+  ASSERT_PTR_EQ(handle, &fs_event);
+  ASSERT_OK(status);
+  ASSERT_EQ(events, UV_CHANGE);
+  #if defined(__APPLE__) || defined(_WIN32) || defined(__linux__)
+  ASSERT_OK(strcmp(filename, "watch_immediate"));
+  #else
+  ASSERT(filename == NULL || strcmp(filename, "watch_immediate") == 0);
+  #endif
+  ASSERT_OK(uv_fs_event_stop(handle));
+  uv_close((uv_handle_t*) handle, close_cb);
+}
+
+static void fs_event_cb_file_modified_in_cb(uv_fs_event_t* handle,
+                                            const char* filename,
+                                            int events,
+                                            int status) {
+  ++fs_event_in_cb_cb_called;
+  ASSERT_PTR_EQ(handle, &fs_event);
+  ASSERT_OK(status);
+  ASSERT_NE(0, events);
+  #if defined(__APPLE__) || defined(_WIN32) || defined(__linux__)
+  ASSERT_OK(strcmp(filename, "watch_in_cb"));
+  #else
+  ASSERT(filename == NULL || strcmp(filename, "watch_in_cb") == 0);
+  #endif
+  if (fs_event_in_cb_cb_called == 1) {
+    ASSERT_EQ(events, UV_CHANGE);
+    /* Must be reported even though it happens before this callback returns. */
+    touch_file("watch_dir/watch_in_cb");
+    return;
+  }
+  ASSERT_OK(uv_fs_event_stop(handle));
+  uv_close((uv_handle_t*) handle, close_cb);
+}
+
 static void fs_event_cb_file_current_dir(uv_fs_event_t* handle,
   const char* filename, int events, int status) {
   ++fs_event_cb_called;
@@ -559,6 +601,76 @@ TEST_IMPL(fs_event_watch_delete_dir_win) {
 }
 #endif
 
+#ifdef _WIN32
+static int fs_event_cb_del_file_perm_got_enoent;
+
+static void fs_event_cb_del_file_perm(uv_fs_event_t* handle,
+                                      const char* filename,
+                                      int events,
+                                      int status) {
+  /* A deleted parent directory must not surface as a UV_EPERM storm
+   * (libuv/libuv#5399); the watch is torn down with a single UV_ENOENT. */
+  ASSERT_NE(status, UV_EPERM);
+  if (status == 0 && (events & UV_RENAME) && filename != NULL)
+    ASSERT_STR_EQ(filename, "a.txt");
+  if (status == UV_ENOENT) {
+    fs_event_cb_del_file_perm_got_enoent = 1;
+    uv_close((uv_handle_t*)handle, close_cb);
+  }
+}
+
+static void fs_event_del_file_and_dir(uv_timer_t* handle) {
+  int r;
+
+  /* Remove the watched file, then its parent directory, so the watch ends up
+   * pointing at a directory that has been deleted. */
+  r = delete_file("watch_del_file_dir/a.txt");
+  ASSERT_OK(r);
+  r = delete_dir("watch_del_file_dir");
+  ASSERT_OK(r);
+
+  uv_close((uv_handle_t*)handle, close_cb);
+}
+
+TEST_IMPL(fs_event_watch_delete_file_win) {
+  uv_loop_t* loop = uv_default_loop();
+  int r;
+
+  /* Setup */
+  fs_event_cb_del_file_perm_got_enoent = 0;
+  fs_event_unlink_files(NULL);
+  delete_file("watch_del_file_dir/a.txt");
+  delete_dir("watch_del_file_dir/");
+  create_dir("watch_del_file_dir");
+  create_file("watch_del_file_dir/a.txt");
+
+  r = uv_fs_event_init(loop, &fs_event);
+  ASSERT_OK(r);
+  r = uv_fs_event_start(&fs_event,
+                        fs_event_cb_del_file_perm,
+                        "watch_del_file_dir/a.txt",
+                        0);
+  ASSERT_OK(r);
+  r = uv_timer_init(loop, &timer);
+  ASSERT_OK(r);
+  r = uv_timer_start(&timer, fs_event_del_file_and_dir, 100, 0);
+  ASSERT_OK(r);
+
+  uv_run(loop, UV_RUN_DEFAULT);
+
+  ASSERT_EQ(1, fs_event_cb_del_file_perm_got_enoent);
+  ASSERT_EQ(2, close_cb_called);
+
+  /* Cleanup */
+  fs_event_unlink_files(NULL);
+  delete_file("watch_del_file_dir/a.txt");
+  delete_dir("watch_del_file_dir/");
+
+  MAKE_VALGRIND_HAPPY(loop);
+  return 0;
+}
+#endif
+
 
 TEST_IMPL(fs_event_watch_dir_recursive) {
 #if defined(__APPLE__) && defined(__TSAN__)
@@ -623,6 +735,89 @@ TEST_IMPL(fs_event_watch_dir_recursive) {
   return 0;
 #else
   RETURN_SKIP("Recursive directory watching not supported on this platform.");
+#endif
+}
+
+#ifdef _WIN32
+#define BURST_DIR "watch_dir_burst"
+#define BURST_SUBDIR "a_subdirectory_with_a_longish_name"
+#define BURST_FILE_COUNT 100
+static int burst_seen[BURST_FILE_COUNT];
+static int burst_seen_count;
+
+static void fs_event_cb_burst(uv_fs_event_t* handle,
+                              const char* filename,
+                              int events,
+                              int status) {
+  const char* prefix = BURST_SUBDIR "\\burst-";
+  int i;
+
+  ASSERT_OK(status);
+  /* NULL means the change buffer overflowed. */
+  ASSERT_NOT_NULL(filename);
+  if (strncmp(filename, prefix, strlen(prefix)) != 0)
+    return;
+  i = atoi(filename + strlen(prefix));
+  ASSERT_GE(i, 0);
+  ASSERT_LT(i, BURST_FILE_COUNT);
+  if (!burst_seen[i]) {
+    burst_seen[i] = 1;
+    if (++burst_seen_count == BURST_FILE_COUNT)
+      uv_close((uv_handle_t*) handle, close_cb);
+  }
+}
+
+static void burst_delete_files(void) {
+  char name[128];
+  int i;
+
+  for (i = 0; i < BURST_FILE_COUNT; i++) {
+    snprintf(name, sizeof(name), BURST_DIR "/" BURST_SUBDIR "/burst-%03d", i);
+    delete_file(name);
+  }
+  delete_dir(BURST_DIR "/" BURST_SUBDIR);
+  delete_dir(BURST_DIR);
+}
+#endif
+
+TEST_IMPL(fs_event_watch_dir_recursive_burst) {
+#ifndef _WIN32
+  RETURN_SKIP("Tests the Windows ReadDirectoryChangesW buffer size.");
+#else
+  uv_loop_t* loop;
+  char name[128];
+  int i;
+  int r;
+
+  /* 100 file creations overflow a 4 KB change buffer but fit in 64 KB. */
+  loop = uv_default_loop();
+  burst_delete_files();
+  create_dir(BURST_DIR);
+  create_dir(BURST_DIR "/" BURST_SUBDIR);
+
+  r = uv_fs_event_init(loop, &fs_event);
+  ASSERT_OK(r);
+  r = uv_fs_event_start(&fs_event,
+                        fs_event_cb_burst,
+                        BURST_DIR,
+                        UV_FS_EVENT_RECURSIVE);
+  ASSERT_OK(r);
+
+  for (i = 0; i < BURST_FILE_COUNT; i++) {
+    snprintf(name, sizeof(name), BURST_DIR "/" BURST_SUBDIR "/burst-%03d", i);
+    create_file(name);
+  }
+
+  uv_run(loop, UV_RUN_DEFAULT);
+
+  ASSERT_EQ(BURST_FILE_COUNT, burst_seen_count);
+  ASSERT_EQ(1, close_cb_called);
+
+  /* Cleanup */
+  burst_delete_files();
+
+  MAKE_VALGRIND_HAPPY(loop);
+  return 0;
 #endif
 }
 
@@ -791,6 +986,82 @@ TEST_IMPL(fs_event_watch_file) {
   return 0;
 }
 
+TEST_IMPL(fs_event_watch_file_immediate) {
+#if defined(NO_FS_EVENTS)
+  RETURN_SKIP(NO_FS_EVENTS);
+#endif
+
+  uv_loop_t* loop = uv_default_loop();
+  int r;
+
+  delete_file("watch_dir/watch_immediate");
+  delete_dir("watch_dir/");
+  create_dir("watch_dir");
+  create_file("watch_dir/watch_immediate");
+
+  fs_event_immediate_cb_called = 0;
+
+  r = uv_fs_event_init(loop, &fs_event);
+  ASSERT_OK(r);
+  r = uv_fs_event_start(&fs_event,
+                        fs_event_cb_file_immediate,
+                        "watch_dir/watch_immediate",
+                        0);
+  ASSERT_OK(r);
+
+  /* The event must not depend on a later event-loop tick to install
+   * the watch. */
+  touch_file("watch_dir/watch_immediate");
+
+  uv_run(loop, UV_RUN_DEFAULT);
+
+  ASSERT_EQ(1, fs_event_immediate_cb_called);
+
+  delete_file("watch_dir/watch_immediate");
+  delete_dir("watch_dir/");
+
+  MAKE_VALGRIND_HAPPY(loop);
+  return 0;
+}
+
+TEST_IMPL(fs_event_watch_file_modified_in_cb) {
+#if defined(NO_FS_EVENTS)
+  RETURN_SKIP(NO_FS_EVENTS);
+#endif
+
+#if defined(__sun)
+  /* Solaris appears to lose file changes made inside the callback too. */
+  RETURN_SKIP("File changes inside the callback may be lost on Solaris.");
+#endif
+
+  uv_loop_t* loop = uv_default_loop();
+
+  delete_file("watch_dir/watch_in_cb");
+  delete_dir("watch_dir/");
+  create_dir("watch_dir");
+  create_file("watch_dir/watch_in_cb");
+
+  fs_event_in_cb_cb_called = 0;
+
+  ASSERT_OK(uv_fs_event_init(loop, &fs_event));
+  ASSERT_OK(uv_fs_event_start(&fs_event,
+                              fs_event_cb_file_modified_in_cb,
+                              "watch_dir/watch_in_cb",
+                              0));
+
+  touch_file("watch_dir/watch_in_cb");
+
+  ASSERT_OK(uv_run(loop, UV_RUN_DEFAULT));
+
+  ASSERT_EQ(2, fs_event_in_cb_cb_called);
+
+  delete_file("watch_dir/watch_in_cb");
+  delete_dir("watch_dir/");
+
+  MAKE_VALGRIND_HAPPY(loop);
+  return 0;
+}
+
 TEST_IMPL(fs_event_watch_file_exact_path) {
   /*
     This test watches a file named "file.jsx" and modifies a file named
@@ -949,6 +1220,44 @@ TEST_IMPL(fs_event_watch_file_root_dir) {
   return 0;
 }
 #endif
+
+#ifdef _WIN32
+/* Another process holds the file open without FILE_SHARE_READ. The parent
+ * directory is what gets watched, so that should not matter.
+ */
+TEST_IMPL(fs_event_watch_file_exclusively_locked) {
+  uv_loop_t* loop;
+  HANDLE lock;
+  int r;
+
+  loop = uv_default_loop();
+
+  create_file("watch_file");
+
+  lock = CreateFileA("watch_file",
+                     GENERIC_READ | GENERIC_WRITE,
+                     0,  /* No sharing at all. */
+                     NULL,
+                     OPEN_EXISTING,
+                     FILE_ATTRIBUTE_NORMAL,
+                     NULL);
+  ASSERT_PTR_NE(lock, INVALID_HANDLE_VALUE);
+
+  r = uv_fs_event_init(loop, &fs_event);
+  ASSERT_OK(r);
+  r = uv_fs_event_start(&fs_event, fail_cb, "watch_file", 0);
+  ASSERT_OK(r);
+
+  uv_close((uv_handle_t*) &fs_event, NULL);
+  ASSERT_OK(uv_run(loop, UV_RUN_DEFAULT));
+
+  ASSERT(CloseHandle(lock));
+  delete_file("watch_file");
+
+  MAKE_VALGRIND_HAPPY(loop);
+  return 0;
+}
+#endif  /* _WIN32 */
 
 TEST_IMPL(fs_event_no_callback_after_close) {
 #if defined(NO_FS_EVENTS)

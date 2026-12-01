@@ -85,8 +85,7 @@ static void worker(void* arg) {
       break;
     }
 
-    uv__queue_remove(q);
-    uv__queue_init(q);  /* Signal uv_cancel() that the work req is executing. */
+    uv__queue_remove(q);  /* Signal uv_cancel() the work req is executing. */
 
     is_slow_work = 0;
     if (q == &run_slow_work_message) {
@@ -256,6 +255,14 @@ static void init_threads(void) {
 static void reset_once(void) {
   uv_once_t child_once = UV_ONCE_INIT;
   memcpy(&once, &child_once, sizeof(child_once));
+  /* The worker threads don't exist in the child. Forget them, so that
+   * uv__threadpool_cleanup() doesn't try to join them when the child never
+   * submits work and init_threads() doesn't start from the parent's counts
+   * when it does.
+   */
+  nthreads = 0;
+  idle_threads = 0;
+  slow_io_work_running = 0;
 }
 #endif
 

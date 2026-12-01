@@ -225,6 +225,8 @@ TEST_DECLARE   (udp_send_unix)
 TEST_DECLARE   (udp_send_fail_nbufs)
 TEST_DECLARE   (udp_sendmmsg_error)
 TEST_DECLARE   (udp_try_send)
+TEST_DECLARE   (udp_try_send2_many)
+TEST_DECLARE   (udp_try_send2_partial)
 TEST_DECLARE   (pipe_bind_error_addrinuse)
 TEST_DECLARE   (pipe_bind_error_addrinuse_pending_instances)
 TEST_DECLARE   (pipe_bind_error_addrnotavail)
@@ -306,6 +308,7 @@ TEST_DECLARE   (pipe_close_stdout_read_stdin)
 TEST_DECLARE   (pipe_set_non_blocking)
 TEST_DECLARE   (pipe_set_chmod)
 TEST_DECLARE   (pipe_write_trailing_empty_buf)
+TEST_DECLARE   (pipe_write_oom)
 TEST_DECLARE   (process_ref)
 TEST_DECLARE   (process_priority)
 TEST_DECLARE   (has_ref)
@@ -316,12 +319,14 @@ TEST_DECLARE   (async_null_cb)
 TEST_DECLARE   (eintr_handling)
 TEST_DECLARE   (get_currentexe)
 TEST_DECLARE   (process_title)
-TEST_DECLARE   (process_title_cf_strings)
 TEST_DECLARE   (process_title_big_argv)
 TEST_DECLARE   (process_title_threadsafe)
 TEST_DECLARE   (cwd_and_chdir)
 TEST_DECLARE   (get_memory)
 TEST_DECLARE   (get_passwd)
+#ifdef _WIN32
+TEST_DECLARE   (getrusage_filetime_win32)
+#endif
 TEST_DECLARE   (get_passwd2)
 TEST_DECLARE   (get_group)
 TEST_DECLARE   (handle_fileno)
@@ -331,6 +336,7 @@ TEST_DECLARE   (hrtime)
 TEST_DECLARE   (clock_gettime)
 TEST_DECLARE   (getaddrinfo_fail)
 TEST_DECLARE   (getaddrinfo_fail_sync)
+TEST_DECLARE   (getaddrinfo_invalid_utf8)
 TEST_DECLARE   (getaddrinfo_basic)
 TEST_DECLARE   (getaddrinfo_basic_sync)
 TEST_DECLARE   (getaddrinfo_concurrent)
@@ -348,6 +354,7 @@ TEST_DECLARE   (socket_buffer_size)
 TEST_DECLARE   (spawn_fails)
 #ifndef _WIN32
 TEST_DECLARE   (spawn_fails_check_for_waitpid_cleanup)
+TEST_DECLARE   (spawn_fails_stdio_close)
 #endif
 TEST_DECLARE   (spawn_empty_env)
 TEST_DECLARE   (spawn_exit_code)
@@ -401,6 +408,7 @@ TEST_FS_DECLARE   (fs_posix_delete)
 TEST_FS_DECLARE   (fs_file_write_null_buffer)
 TEST_FS_DECLARE   (fs_async_dir)
 TEST_FS_DECLARE   (fs_async_sendfile)
+TEST_FS_DECLARE   (fs_sendfile_pipe)
 TEST_FS_DECLARE   (fs_async_sendfile_nodata)
 TEST_FS_DECLARE   (fs_mkdtemp)
 TEST_FS_DECLARE   (fs_mkstemp)
@@ -410,6 +418,7 @@ TEST_FS_DECLARE   (fs_fstat_st_dev)
 TEST_FS_DECLARE   (fs_access)
 TEST_FS_DECLARE   (fs_chmod)
 TEST_FS_DECLARE   (fs_copyfile)
+TEST_FS_DECLARE   (fs_copyfile_mtime)
 TEST_FS_DECLARE   (fs_unlink_readonly)
 #ifdef _WIN32
 TEST_FS_DECLARE   (fs_unlink_archive_readonly)
@@ -444,17 +453,22 @@ TEST_DECLARE   (fs_event_watch_dir)
 TEST_DECLARE   (fs_event_watch_delete_dir)
 #ifdef _WIN32
 TEST_DECLARE   (fs_event_watch_delete_dir_win)
+TEST_DECLARE   (fs_event_watch_delete_file_win)
 #endif
 TEST_DECLARE   (fs_event_watch_dir_recursive)
+TEST_DECLARE   (fs_event_watch_dir_recursive_burst)
 #ifdef _WIN32
 TEST_DECLARE   (fs_event_watch_dir_short_path)
 #endif
 TEST_DECLARE   (fs_event_watch_file)
+TEST_DECLARE   (fs_event_watch_file_immediate)
+TEST_DECLARE   (fs_event_watch_file_modified_in_cb)
 TEST_DECLARE   (fs_event_watch_file_exact_path)
 TEST_DECLARE   (fs_event_watch_file_twice)
 TEST_DECLARE   (fs_event_watch_file_current_dir)
 #ifdef _WIN32
 TEST_DECLARE   (fs_event_watch_file_root_dir)
+TEST_DECLARE   (fs_event_watch_file_exclusively_locked)
 #endif
 TEST_DECLARE   (fs_event_watch_invalid_path)
 TEST_DECLARE   (fs_event_no_callback_after_close)
@@ -588,6 +602,7 @@ TEST_DECLARE   (signal_close_loop_alive)
 TEST_DECLARE   (osx_resident_set_memory)
 TEST_DECLARE   (osx_select)
 TEST_DECLARE   (osx_select_many_fds)
+TEST_DECLARE   (osx_select_close)
 #endif
 HELPER_DECLARE (tcp4_echo_server)
 HELPER_DECLARE (tcp6_echo_server)
@@ -623,6 +638,7 @@ TEST_DECLARE  (fork_fs_events_file_parent_child)
 #endif
 #ifndef __MVS__
 TEST_DECLARE  (fork_threadpool_queue_work_simple)
+TEST_DECLARE  (fork_threadpool_unused_in_child)
 #endif
 #endif
 
@@ -896,6 +912,8 @@ TASK_LIST_START
   TEST_ENTRY  (udp_send_fail_nbufs)
   TEST_ENTRY  (udp_sendmmsg_error)
   TEST_ENTRY  (udp_try_send)
+  TEST_ENTRY  (udp_try_send2_many)
+  TEST_ENTRY  (udp_try_send2_partial)
   TEST_ENTRY  (udp_recv_in_a_row)
   TEST_ENTRY  (udp_reuseport)
 
@@ -924,6 +942,7 @@ TASK_LIST_START
   TEST_ENTRY  (pipe_pending_instances)
   TEST_ENTRY  (pipe_sendmsg)
   TEST_ENTRY  (pipe_write_trailing_empty_buf)
+  TEST_ENTRY  (pipe_write_oom)
 
   TEST_ENTRY  (connection_fail)
   TEST_ENTRY  (connection_fail_doesnt_auto_close)
@@ -1017,7 +1036,6 @@ TASK_LIST_START
   TEST_ENTRY  (get_currentexe)
 
   TEST_ENTRY  (process_title)
-  TEST_ENTRY  (process_title_cf_strings)
   TEST_ENTRY  (process_title_big_argv)
   TEST_ENTRY  (process_title_threadsafe)
 
@@ -1026,6 +1044,9 @@ TASK_LIST_START
   TEST_ENTRY  (get_memory)
 
   TEST_ENTRY  (get_passwd)
+#ifdef _WIN32
+  TEST_ENTRY  (getrusage_filetime_win32)
+#endif
   TEST_ENTRY  (get_passwd2)
   TEST_ENTRY  (get_group)
 
@@ -1043,6 +1064,7 @@ TASK_LIST_START
 
   TEST_ENTRY_CUSTOM (getaddrinfo_fail, 0, 0, 10000)
   TEST_ENTRY_CUSTOM (getaddrinfo_fail_sync, 0, 0, 10000)
+  TEST_ENTRY  (getaddrinfo_invalid_utf8)
 
   TEST_ENTRY  (getaddrinfo_basic)
   TEST_ENTRY  (getaddrinfo_basic_sync)
@@ -1081,6 +1103,7 @@ TASK_LIST_START
   TEST_ENTRY  (spawn_fails)
 #ifndef _WIN32
   TEST_ENTRY  (spawn_fails_check_for_waitpid_cleanup)
+  TEST_ENTRY  (spawn_fails_stdio_close)
 #endif
   TEST_ENTRY  (spawn_empty_env)
   TEST_ENTRY  (spawn_exit_code)
@@ -1167,6 +1190,7 @@ TASK_LIST_START
   TEST_ENTRY (osx_resident_set_memory)
   TEST_ENTRY (osx_select)
   TEST_ENTRY (osx_select_many_fds)
+  TEST_ENTRY (osx_select_close)
 #endif
 
   TEST_FS_ENTRY  (fs_file_noent)
@@ -1178,6 +1202,7 @@ TASK_LIST_START
   TEST_FS_ENTRY  (fs_file_write_null_buffer)
   TEST_FS_ENTRY  (fs_async_dir)
   TEST_FS_ENTRY  (fs_async_sendfile)
+  TEST_FS_ENTRY  (fs_sendfile_pipe)
   TEST_FS_ENTRY  (fs_async_sendfile_nodata)
   TEST_FS_ENTRY  (fs_mkdtemp)
   TEST_FS_ENTRY  (fs_mkstemp)
@@ -1187,6 +1212,7 @@ TASK_LIST_START
   TEST_FS_ENTRY  (fs_access)
   TEST_FS_ENTRY  (fs_chmod)
   TEST_FS_ENTRY  (fs_copyfile)
+  TEST_FS_ENTRY  (fs_copyfile_mtime)
   TEST_FS_ENTRY  (fs_unlink_readonly)
 #ifdef _WIN32
   TEST_FS_ENTRY  (fs_unlink_archive_readonly)
@@ -1221,17 +1247,22 @@ TASK_LIST_START
   TEST_ENTRY  (fs_event_watch_delete_dir)
 #ifdef _WIN32
   TEST_ENTRY  (fs_event_watch_delete_dir_win)
+  TEST_ENTRY  (fs_event_watch_delete_file_win)
 #endif
   TEST_ENTRY  (fs_event_watch_dir_recursive)
+  TEST_ENTRY  (fs_event_watch_dir_recursive_burst)
 #ifdef _WIN32
   TEST_ENTRY  (fs_event_watch_dir_short_path)
 #endif
   TEST_ENTRY  (fs_event_watch_file)
+  TEST_ENTRY  (fs_event_watch_file_immediate)
+  TEST_ENTRY  (fs_event_watch_file_modified_in_cb)
   TEST_ENTRY  (fs_event_watch_file_exact_path)
   TEST_ENTRY  (fs_event_watch_file_twice)
   TEST_ENTRY  (fs_event_watch_file_current_dir)
 #ifdef _WIN32
   TEST_ENTRY  (fs_event_watch_file_root_dir)
+  TEST_ENTRY  (fs_event_watch_file_exclusively_locked)
 #endif
   TEST_ENTRY  (fs_event_watch_invalid_path)
   TEST_ENTRY  (fs_event_no_callback_after_close)
@@ -1336,6 +1367,7 @@ TASK_LIST_START
 #endif
 #ifndef __MVS__
   TEST_ENTRY  (fork_threadpool_queue_work_simple)
+  TEST_ENTRY  (fork_threadpool_unused_in_child)
 #endif
 #endif
 
