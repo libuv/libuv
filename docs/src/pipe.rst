@@ -68,18 +68,24 @@ API
 
     Bind the pipe to a file path (Unix) or a name (Windows).
 
-    ``flags`` must be zero or ``UV_PIPE_NO_TRUNCATE``. Returns ``UV_EINVAL``
-    for unsupported flags without performing the bind operation.
-
     Supports Linux abstract namespace sockets. ``namelen`` must include
     the leading nul byte but not the trailing nul byte.
 
-    .. versionadded:: 1.46.0
+    Valid values for ``flags`` are:
 
-    .. note::
-        Paths on Unix get truncated to ``sizeof(sockaddr_un.sun_path)`` bytes,
-        typically between 92 and 108 bytes, unless the ``UV_PIPE_NO_TRUNCATE``
-        flag is specified, in which case an ``UV_EINVAL`` error is returned.
+      - ``UV_PIPE_NO_TRUNCATE``: On Unix, return ``UV_EINVAL`` when a path
+        exceeds ``sizeof(sockaddr_un.sun_path)`` bytes, typically between 92
+        and 108, instead of truncating it.
+      - ``UV_PIPE_REUSE_NAME``: On Windows, allow a successor server to bind
+        the same pipe name while instances created by the old server are still
+        connected. The old server must stop listening first, or new clients may
+        be routed to it. Ignored on other platforms.
+
+    Returns ``UV_EINVAL`` for unsupported flags without performing the bind
+    operation.
+
+    .. versionadded:: 1.46.0
+    .. versionchanged:: 1.54.0 added the ``UV_PIPE_REUSE_NAME`` flag.
 
 .. c:function:: void uv_pipe_connect(uv_connect_t* req, uv_pipe_t* handle, const char* name, uv_connect_cb cb)
 

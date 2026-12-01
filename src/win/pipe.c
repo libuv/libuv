@@ -763,7 +763,7 @@ int uv_pipe_bind2(uv_pipe_t* handle,
   uv_pipe_accept_t* req;
   char* name_copy;
 
-  if (flags & ~UV_PIPE_NO_TRUNCATE) {
+  if (flags & ~(UV_PIPE_NO_TRUNCATE | UV_PIPE_REUSE_NAME)) {
     return UV_EINVAL;
   }
 
@@ -824,13 +824,15 @@ int uv_pipe_bind2(uv_pipe_t* handle,
   }
 
   /*
-   * Attempt to create the first pipe with FILE_FLAG_FIRST_PIPE_INSTANCE.
-   * If this fails then there's already a pipe server for the given pipe name.
+   * FILE_FLAG_FIRST_PIPE_INSTANCE prevents creating a pipe if any instance
+   * with the given name already exists.
+   * UV_PIPE_REUSE_NAME skips this flag, allowing a successor server to bind
+   * the same name.
    */
   if (!pipe_alloc_accept(loop,
                          handle,
                          &handle->pipe.serv.accept_reqs[0],
-                         TRUE)) {
+                         (flags & UV_PIPE_REUSE_NAME) == 0)) {
     err = GetLastError();
     if (err == ERROR_ACCESS_DENIED) {
       err = UV_EADDRINUSE;
