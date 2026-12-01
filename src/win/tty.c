@@ -117,9 +117,31 @@ static int uv_tty_virtual_offset = -1;
 static int uv_tty_virtual_height = -1;
 static int uv_tty_virtual_width = -1;
 
-/* The console window size
- * We keep this separate from uv_tty_virtual_*. We use those values to only
- * handle signalling SIGWINCH
+/* SIGWINCH bookkeeping. As on Unix, only resizes that happen while a SIGWINCH
+ * watcher is active are reported. uv__tty_console_width/height hold the
+ * console size when the first watcher started, or when SIGWINCH was last
+ * raised. This is kept separate from uv_tty_virtual_*, which
+ * is also updated by writes.
+ *
+ * There are two sources of resize notifications:
+ *
+ * - EVENT_CONSOLE_LAYOUT, from the conhost window. It carries no data and
+ *   also fires when output scrolls the viewport, so the console size is
+ *   sampled and only a change from the last reported size is reported;
+ *   otherwise a handler that redraws would trigger itself. conhost batches
+ *   these events (100 ms by default), so a resize that returns to the
+ *   original size within that time cannot be seen here. If a resize record
+ *   is queued, it will report the change, so the hook leaves it to that.
+ *
+ * - WINDOW_BUFFER_SIZE_EVENT input records, read while a uv_tty_t is reading
+ *   in raw mode. conhost merges consecutive queued records into the last one,
+ *   so a record means that something changed since the previous record was
+ *   read, but neither its size nor the current size tell what. These are
+ *   always reported. conhost only creates them while ENABLE_WINDOW_INPUT is
+ *   set, so we set it only while a SIGWINCH watcher is active, rather than
+ *   trying to tell afterwards which records came before the watcher.
+ *
+ * All of these are protected by uv__tty_console_resize_mutex.
  */
 
 static HANDLE uv__tty_console_handle_out = INVALID_HANDLE_VALUE;
@@ -128,14 +150,20 @@ static DWORD uv__tty_console_in_original_mode = (DWORD)-1;
 static volatile LONG uv__tty_console_in_need_mode_reset = 0;
 static int uv__tty_console_height = -1;
 static int uv__tty_console_width = -1;
+static int uv__tty_console_sigwinch_watcher_count = 0;
+static int uv__tty_console_resize_threads_started = 0;
+static volatile LONG uv__tty_console_raw_mode = 0;
 static HANDLE uv__tty_console_resized = INVALID_HANDLE_VALUE;
 static uv_mutex_t uv__tty_console_resize_mutex;
 
 /* Signalled by uv__console_cleanup() to bring the two threads below down. Both
  * of them touch state that cleanup goes on to destroy, so they are joined
- * rather than left to the process teardown.
+ * rather than left to the process teardown. They are started by the first
+ * SIGWINCH watcher, and uv__tty_console_hook_toggle tells the message loop to
+ * install or remove the EVENT_CONSOLE_LAYOUT hook as watchers come and go.
  */
 static HANDLE uv__tty_console_stop = INVALID_HANDLE_VALUE;
+static HANDLE uv__tty_console_hook_toggle = INVALID_HANDLE_VALUE;
 static uv_thread_t uv__tty_console_message_loop;
 static uv_thread_t uv__tty_console_watcher;
 static int uv__tty_console_message_loop_started;
@@ -151,7 +179,8 @@ static void CALLBACK uv__tty_console_resize_event(HWINEVENTHOOK hWinEventHook,
                                                   DWORD dwEventThread,
                                                   DWORD dwmsEventTime);
 static void uv__tty_console_resize_watcher_thread(void* param);
-static void uv__tty_console_signal_resize(void);
+static void uv__tty_console_signal_resize(int from_input_record);
+static int uv__tty_console_resize_record_queued(void);
 
 /* We use a semaphore rather than a mutex or critical section because in some
    cases (uv__cancel_read_console) we need take the lock in the main thread and
@@ -180,6 +209,8 @@ void uv__console_init(void) {
 
   if (uv_sem_init(&uv_tty_output_lock, 1))
     abort();
+  if (uv_mutex_init(&uv__tty_console_resize_mutex))
+    abort();
   uv__tty_console_handle_out = CreateFileW(L"CONOUT$",
                                            GENERIC_READ | GENERIC_WRITE,
                                            FILE_SHARE_WRITE,
@@ -189,17 +220,9 @@ void uv__console_init(void) {
                                            0);
   if (uv__tty_console_handle_out != INVALID_HANDLE_VALUE) {
     CONSOLE_SCREEN_BUFFER_INFO sb_info;
-    uv_mutex_init(&uv__tty_console_resize_mutex);
     if (GetConsoleScreenBufferInfo(uv__tty_console_handle_out, &sb_info)) {
       uv__tty_console_width = sb_info.dwSize.X;
       uv__tty_console_height = sb_info.srWindow.Bottom - sb_info.srWindow.Top + 1;
-    }
-    uv__tty_console_stop = CreateEvent(NULL, TRUE, FALSE, NULL);
-    if (uv__tty_console_stop != NULL &&
-        uv_thread_create(&uv__tty_console_message_loop,
-                         uv__tty_console_resize_message_loop_thread,
-                         NULL) == 0) {
-      uv__tty_console_message_loop_started = 1;
     }
   }
   uv__tty_console_handle_in = CreateFileW(L"CONIN$",
@@ -249,8 +272,18 @@ void uv__console_cleanup(void) {
     uv__tty_console_stop = INVALID_HANDLE_VALUE;
   }
 
+  if (uv__tty_console_hook_toggle != INVALID_HANDLE_VALUE &&
+      uv__tty_console_hook_toggle != NULL) {
+    CloseHandle(uv__tty_console_hook_toggle);
+    uv__tty_console_hook_toggle = INVALID_HANDLE_VALUE;
+  }
+
+  uv__tty_console_resize_threads_started = 0;
+  uv__tty_console_sigwinch_watcher_count = 0;
+  uv__tty_console_raw_mode = 0;
+  uv_mutex_destroy(&uv__tty_console_resize_mutex);
+
   if (uv__tty_console_handle_out != INVALID_HANDLE_VALUE) {
-    uv_mutex_destroy(&uv__tty_console_resize_mutex);
     CloseHandle(uv__tty_console_handle_out);
     uv__tty_console_handle_out = INVALID_HANDLE_VALUE;
     uv__tty_console_width = -1;
@@ -461,7 +494,8 @@ int uv_tty_set_mode(uv_tty_t* tty, uv_tty_mode_t mode) {
       InterlockedExchange(&uv__tty_console_in_need_mode_reset, 1);
       /* fallthrough */
     case UV_TTY_MODE_RAW:
-      flags = ENABLE_WINDOW_INPUT;
+      /* ENABLE_WINDOW_INPUT is added below if a SIGWINCH watcher is active. */
+      flags = 0;
       break;
     case UV_TTY_MODE_IO:
       return UV_ENOTSUP;
@@ -485,12 +519,18 @@ int uv_tty_set_mode(uv_tty_t* tty, uv_tty_mode_t mode) {
   }
 
   uv_sem_wait(&uv_tty_output_lock);
+  uv_mutex_lock(&uv__tty_console_resize_mutex);
+  if (mode != UV_TTY_MODE_NORMAL && uv__tty_console_sigwinch_watcher_count > 0)
+    flags |= ENABLE_WINDOW_INPUT;
   if (!SetConsoleMode(tty->handle, flags | try_set_flags) &&
       !SetConsoleMode(tty->handle, flags)) {
     err = uv_translate_sys_error(GetLastError());
+    uv_mutex_unlock(&uv__tty_console_resize_mutex);
     uv_sem_post(&uv_tty_output_lock);
     return err;
   }
+  InterlockedExchange(&uv__tty_console_raw_mode, mode != UV_TTY_MODE_NORMAL);
+  uv_mutex_unlock(&uv__tty_console_resize_mutex);
   uv_sem_post(&uv_tty_output_lock);
 
   /* Update mode. */
@@ -517,10 +557,9 @@ int uv_tty_get_winsize(uv_tty_t* tty, int* width, int* height) {
 
   uv_sem_wait(&uv_tty_output_lock);
   uv__tty_update_virtual_window(&info);
-  uv_sem_post(&uv_tty_output_lock);
-
   *width = uv_tty_virtual_width;
   *height = uv_tty_virtual_height;
+  uv_sem_post(&uv_tty_output_lock);
 
   return 0;
 }
@@ -852,7 +891,7 @@ void uv_process_tty_read_raw_req(uv_loop_t* loop, uv_tty_t* handle,
       /* We might be not subscribed to EVENT_CONSOLE_LAYOUT or we might be
        * running under some TTY emulator that does not send those events. */
       if (handle->tty.rd.last_input_record.EventType == WINDOW_BUFFER_SIZE_EVENT) {
-        uv__tty_console_signal_resize();
+        uv__tty_console_signal_resize(1);
       }
 
       /* Ignore other events that are not key events. */
@@ -2418,6 +2457,7 @@ int uv_tty_reset_mode(void) {
     uv__tty_console_in_original_mode != (DWORD)-1 &&
     InterlockedExchange(&uv__tty_console_in_need_mode_reset, 0) != 0
   ) {
+    InterlockedExchange(&uv__tty_console_raw_mode, 0);
     SetConsoleMode(uv__tty_console_handle_in, uv__tty_console_in_original_mode);
   }
   return 0;
@@ -2443,9 +2483,43 @@ static void uv__determine_vterm_state(HANDLE handle) {
   uv__vterm_state = UV_TTY_SUPPORTED;
 }
 
+/* Installs the EVENT_CONSOLE_LAYOUT hook while a SIGWINCH watcher is active,
+ * and removes it otherwise: while it is installed, conhost does the work of
+ * producing these events, which also fire for every scroll. Runs on the
+ * message loop thread, which owns the hook. */
+static void uv__tty_console_update_hook(DWORD conhost_pid) {
+  int want;
+
+  uv_mutex_lock(&uv__tty_console_resize_mutex);
+  want = uv__tty_console_sigwinch_watcher_count > 0;
+  uv_mutex_unlock(&uv__tty_console_resize_mutex);
+
+  if (want && uv__tty_console_hook == NULL) {
+    uv__tty_console_hook = pSetWinEventHook(EVENT_CONSOLE_LAYOUT,
+                                            EVENT_CONSOLE_LAYOUT,
+                                            NULL,
+                                            uv__tty_console_resize_event,
+                                            conhost_pid,
+                                            0,
+                                            WINEVENT_OUTOFCONTEXT);
+  } else if (!want && uv__tty_console_hook != NULL) {
+    if (pUnhookWinEvent != NULL)
+      pUnhookWinEvent(uv__tty_console_hook);
+    uv__tty_console_hook = NULL;
+  }
+
+  /* A resize between the watcher starting, which took the baseline size, and
+   * the hook being installed produced no event, so compare the size once now
+   * that the hook is in place; an unchanged size is not reported. */
+  if (want && uv__tty_console_hook != NULL)
+    uv__tty_console_signal_resize(0);
+}
+
 static void uv__tty_console_resize_message_loop_thread(void* param) {
   NTSTATUS status;
   ULONG_PTR conhost_pid;
+  HANDLE wait_handles[2];
+  DWORD r;
   MSG msg;
 
   if (pSetWinEventHook == NULL || pNtQueryInformationProcess == NULL)
@@ -2476,26 +2550,21 @@ static void uv__tty_console_resize_message_loop_thread(void* param) {
     return;
   uv__tty_console_watcher_started = 1;
 
-  uv__tty_console_hook = pSetWinEventHook(EVENT_CONSOLE_LAYOUT,
-                                          EVENT_CONSOLE_LAYOUT,
-                                          NULL,
-                                          uv__tty_console_resize_event,
-                                          (DWORD)conhost_pid,
-                                          0,
-                                          WINEVENT_OUTOFCONTEXT);
-  if (uv__tty_console_hook == NULL)
-    return;
+  uv__tty_console_update_hook((DWORD) conhost_pid);
 
   /* Wait on the stop event as well as the message queue, so that cleanup does
    * not have to reach into this thread's queue to end the loop.
    */
+  wait_handles[0] = uv__tty_console_stop;
+  wait_handles[1] = uv__tty_console_hook_toggle;
   for (;;) {
-    if (MsgWaitForMultipleObjects(1,
-                                  &uv__tty_console_stop,
-                                  FALSE,
-                                  INFINITE,
-                                  QS_ALLINPUT) == WAIT_OBJECT_0)
+    r = MsgWaitForMultipleObjects(2, wait_handles, FALSE, INFINITE, QS_ALLINPUT);
+    if (r == WAIT_OBJECT_0)
       break;
+    if (r == WAIT_OBJECT_0 + 1) {
+      uv__tty_console_update_hook((DWORD) conhost_pid);
+      continue;
+    }
 
     while (PeekMessage(&msg, NULL, 0, 0, PM_REMOVE)) {
       if (msg.message == WM_QUIT)
@@ -2506,7 +2575,7 @@ static void uv__tty_console_resize_message_loop_thread(void* param) {
   }
 
 done:
-  if (pUnhookWinEvent != NULL)
+  if (uv__tty_console_hook != NULL && pUnhookWinEvent != NULL)
     pUnhookWinEvent(uv__tty_console_hook);
   uv__tty_console_hook = NULL;
 }
@@ -2535,29 +2604,144 @@ static void uv__tty_console_resize_watcher_thread(void* param) {
         WAIT_OBJECT_0)
       return;
     ResetEvent(uv__tty_console_resized);
-    uv__tty_console_signal_resize();
+    uv__tty_console_signal_resize(0);
   }
 }
 
-static void uv__tty_console_signal_resize(void) {
+/* Called for every resize notification. See the comment above
+ * uv__tty_console_handle_out for the rules. */
+static void uv__tty_console_signal_resize(int from_input_record) {
   CONSOLE_SCREEN_BUFFER_INFO sb_info;
-  int width, height;
+  int have_size;
+  int same_size;
+  int width;
+  int height;
 
-  if (!GetConsoleScreenBufferInfo(uv__tty_console_handle_out, &sb_info))
-    return;
-
-  width = sb_info.dwSize.X;
-  height = sb_info.srWindow.Bottom - sb_info.srWindow.Top + 1;
-
+  /* Sample under the lock, so that the watcher thread and the loop thread
+   * cannot store their samples out of order. */
   uv_mutex_lock(&uv__tty_console_resize_mutex);
-  if (width != uv__tty_console_width || height != uv__tty_console_height) {
+  width = -1;
+  height = -1;
+  have_size = GetConsoleScreenBufferInfo(uv__tty_console_handle_out, &sb_info);
+  if (have_size) {
+    width = sb_info.dwSize.X;
+    height = sb_info.srWindow.Bottom - sb_info.srWindow.Top + 1;
+  }
+  same_size = have_size &&
+              width == uv__tty_console_width &&
+              height == uv__tty_console_height;
+
+  if (!from_input_record &&
+      (!have_size || same_size ||
+       (uv__tty_console_raw_mode && uv__tty_console_resize_record_queued()))) {
+    uv_mutex_unlock(&uv__tty_console_resize_mutex);
+    return;
+  }
+
+  uv__signal_dispatch(SIGWINCH);
+  if (have_size) {
     uv__tty_console_width = width;
     uv__tty_console_height = height;
-    uv_mutex_unlock(&uv__tty_console_resize_mutex);
-    uv__signal_dispatch(SIGWINCH);
-  } else {
-    uv_mutex_unlock(&uv__tty_console_resize_mutex);
   }
+  uv_mutex_unlock(&uv__tty_console_resize_mutex);
+}
+
+/* Returns whether a WINDOW_BUFFER_SIZE_EVENT record is waiting in the console
+ * input queue. Only asked while libuv has put the console in raw mode, so the
+ * record is ours to read and will be reported then; if nothing reads it, that
+ * is the same as under ConPTY, which only reports resizes through these
+ * records. Only called when the size has changed, so the cost does not
+ * matter. */
+static int uv__tty_console_resize_record_queued(void) {
+  INPUT_RECORD* records;
+  DWORD read;
+  DWORD n;
+  DWORD i;
+  int found;
+
+  if (uv__tty_console_handle_in == INVALID_HANDLE_VALUE)
+    return 0;
+  if (!GetNumberOfConsoleInputEvents(uv__tty_console_handle_in, &n) || n == 0)
+    return 0;
+
+  records = uv__malloc(n * sizeof(*records));
+  if (records == NULL)
+    return 0;
+
+  found = 0;
+  if (PeekConsoleInputW(uv__tty_console_handle_in, records, n, &read))
+    for (i = 0; i < read && !found; i++)
+      found = records[i].EventType == WINDOW_BUFFER_SIZE_EVENT;
+
+  uv__free(records);
+  return found;
+}
+
+/* Called by uv_signal_start() and uv_signal_stop() for SIGWINCH watchers.
+ * When the first watcher starts, take the current size as the baseline and
+ * let conhost queue resize records; when the last one stops, stop it again,
+ * so that resizes while nobody is watching are not reported later. The
+ * EVENT_CONSOLE_LAYOUT hook likewise follows the watchers: its threads are
+ * started by the first watcher, and then the hook is installed and removed as
+ * watchers come and go. */
+void uv__tty_console_sigwinch_watchers(int delta) {
+  CONSOLE_SCREEN_BUFFER_INFO sb_info;
+  DWORD mode;
+  int was_active;
+  int is_active;
+
+  uv_mutex_lock(&uv__tty_console_resize_mutex);
+  was_active = uv__tty_console_sigwinch_watcher_count > 0;
+  uv__tty_console_sigwinch_watcher_count += delta;
+  assert(uv__tty_console_sigwinch_watcher_count >= 0);
+  is_active = uv__tty_console_sigwinch_watcher_count > 0;
+
+  /* Enable resize records before taking the baseline, so that any resize
+   * after the baseline is sure to queue one. */
+  if (is_active != was_active &&
+      uv__tty_console_raw_mode &&
+      uv__tty_console_handle_in != INVALID_HANDLE_VALUE &&
+      GetConsoleMode(uv__tty_console_handle_in, &mode)) {
+    if (is_active)
+      mode |= ENABLE_WINDOW_INPUT;
+    else
+      mode &= ~ENABLE_WINDOW_INPUT;
+    SetConsoleMode(uv__tty_console_handle_in, mode);
+    /* uv_tty_reset_mode() does not take our lock, since it may be called
+     * from any thread on the way out. If it ran since we read the mode, do
+     * not leave our stale copy behind. */
+    if (!uv__tty_console_raw_mode &&
+        uv__tty_console_in_original_mode != (DWORD)-1)
+      SetConsoleMode(uv__tty_console_handle_in,
+                     uv__tty_console_in_original_mode);
+  }
+
+  if (is_active && !was_active &&
+      GetConsoleScreenBufferInfo(uv__tty_console_handle_out, &sb_info)) {
+    uv__tty_console_width = sb_info.dwSize.X;
+    uv__tty_console_height = sb_info.srWindow.Bottom - sb_info.srWindow.Top + 1;
+  }
+
+  if (is_active != was_active &&
+      uv__tty_console_handle_out != INVALID_HANDLE_VALUE) {
+    if (!uv__tty_console_resize_threads_started) {
+      /* Only try once, also if this fails. */
+      uv__tty_console_resize_threads_started = 1;
+      uv__tty_console_stop = CreateEvent(NULL, TRUE, FALSE, NULL);
+      uv__tty_console_hook_toggle = CreateEvent(NULL, FALSE, FALSE, NULL);
+      if (uv__tty_console_stop != NULL &&
+          uv__tty_console_hook_toggle != NULL &&
+          uv_thread_create(&uv__tty_console_message_loop,
+                           uv__tty_console_resize_message_loop_thread,
+                           NULL) == 0) {
+        uv__tty_console_message_loop_started = 1;
+      }
+    } else if (uv__tty_console_hook_toggle != NULL) {
+      SetEvent(uv__tty_console_hook_toggle);
+    }
+  }
+
+  uv_mutex_unlock(&uv__tty_console_resize_mutex);
 }
 
 void uv_tty_set_vterm_state(uv_tty_vtermstate_t state) {

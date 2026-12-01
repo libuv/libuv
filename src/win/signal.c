@@ -184,6 +184,9 @@ int uv_signal_stop(uv_signal_t* handle) {
 
   LeaveCriticalSection(&uv__signal_lock);
 
+  if (handle->signum == SIGWINCH)
+    uv__tty_console_sigwinch_watchers(-1);
+
   handle->signum = 0;
   uv__handle_stop(handle);
 
@@ -236,6 +239,9 @@ int uv__signal_start(uv_signal_t* handle,
   RB_INSERT(uv_signal_tree_s, &uv__signal_tree, handle);
 
   LeaveCriticalSection(&uv__signal_lock);
+
+  if (signum == SIGWINCH)
+    uv__tty_console_sigwinch_watchers(1);
 
   handle->signal_cb = signal_cb;
   uv__handle_start(handle);
