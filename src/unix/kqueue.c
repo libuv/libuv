@@ -249,7 +249,7 @@ void uv__io_poll(uv_loop_t* loop, int timeout) {
        * FreeBSD does not.
        * Refs: https://github.com/libuv/libuv/issues/3947
        */
-      UV__SET_EVENT(events + nevents, w->fd, EV_OOBAND, EV_ADD, NOTE_OOB);
+      UV__SET_EVENT(events + nevents, w->fd, EVFILT_EXCEPT, EV_ADD, NOTE_OOB);
 #else
       UV__SET_EVENT(events + nevents, w->fd, EV_OOBAND, EV_ADD, 0);
 #endif
@@ -291,12 +291,12 @@ void uv__io_poll(uv_loop_t* loop, int timeout) {
 
     uv__io_poll_prepare(loop, pset, timeout);
     nfds = UV__KEVENT(loop->backend_fd,
-                  events,
-                  nevents,
-                  events,
-                  ARRAY_SIZE(events),
-                  timeout == 0 ? KEVENT_FLAG_IMMEDIATE : KEVENT_FLAG_NONE,
-                  timeout == -1 ? NULL : &spec);
+                      events,
+                      nevents,
+                      events,
+                      ARRAY_SIZE(events),
+                      timeout == 0 ? UV__KEVENT_FLAG_IMMEDIATE : 0,
+                      timeout == -1 ? NULL : &spec);
     uv__io_poll_check(loop, pset);
 
     if (nfds == -1)
@@ -482,14 +482,14 @@ update_timeout:
 
 
 void uv__platform_invalidate_fd(uv_loop_t* loop, int fd) {
-  struct kevent* events;
+  UV__KEVENT_S* events;
   uintptr_t i;
   uintptr_t nfds;
 
   assert(loop->watchers != NULL);
   assert(fd >= 0);
 
-  events = (struct kevent*) loop->watchers[loop->nwatchers];
+  events = (UV__KEVENT_S*) loop->watchers[loop->nwatchers];
   nfds = (uintptr_t) loop->watchers[loop->nwatchers + 1];
   if (events == NULL)
     return;
