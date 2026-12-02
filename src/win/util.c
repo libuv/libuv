@@ -143,6 +143,17 @@ int uv_exepath(char* buffer, size_t* size_ptr) {
 }
 
 
+static int uv__is_drive_root(const WCHAR* path, size_t len) {
+  if (len == 7 &&
+      (wcsncmp(path, L"\\\\?\\", 4) == 0 ||
+       wcsncmp(path, L"\\\\.\\", 4) == 0)) {
+    path += 4;
+    len -= 4;
+  }
+  return len == 3 && path[1] == L':' && path[2] == L'\\';
+}
+
+
 static int uv__cwd(WCHAR** buf, DWORD *len) {
   WCHAR* p;
   DWORD n;
@@ -176,7 +187,7 @@ static int uv__cwd(WCHAR** buf, DWORD *len) {
    * at a drive root, like c:\. Remove it if needed.
    */
   t = n - 1;
-  if (p[t] == L'\\' && !(n == 3 && p[1] == L':')) {
+  if (p[t] == L'\\' && !uv__is_drive_root(p, n)) {
     p[t] = L'\0';
     n = t;
   }
@@ -1012,8 +1023,7 @@ int uv_os_tmpdir(char* buffer, size_t* size) {
 
   /* The returned directory should not have a trailing slash, unless it points
    * at a drive root, like c:\. Remove it if needed. */
-  if (path[len - 1] == L'\\' &&
-      !(len == 3 && path[1] == L':')) {
+  if (path[len - 1] == L'\\' && !uv__is_drive_root(path, len)) {
     len--;
     path[len] = L'\0';
   }
