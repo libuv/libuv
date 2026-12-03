@@ -23,7 +23,6 @@
 #include "task.h"
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 
 
 #ifdef _WIN32
@@ -244,18 +243,16 @@ TEST_IMPL(pipe_overlong_path) {
 }
 
 
-#ifdef _WIN32
-
 static int connection_cb_called = 0;
 
 
-static void connect_cb(uv_connect_t* req, int status) {
+static void rebind_connect_cb(uv_connect_t* req, int status) {
   ASSERT_OK(status);
   connect_cb_called++;
 }
 
 
-static void connection_cb(uv_stream_t* server, int status) {
+static void rebind_connection_cb(uv_stream_t* server, int status) {
   ASSERT_OK(status);
   ASSERT_OK(uv_pipe_init(server->loop, server->data, 0));
   ASSERT_OK(uv_accept(server, (uv_stream_t*) server->data));
@@ -263,7 +260,7 @@ static void connection_cb(uv_stream_t* server, int status) {
 }
 
 
-static void reuse_run_until(int count) {
+static void rebind_run_until(int count) {
   while (connect_cb_called < count || connection_cb_called < count)
     uv_run(uv_default_loop(), UV_RUN_ONCE);
 
@@ -272,65 +269,52 @@ static void reuse_run_until(int count) {
 }
 
 
-TEST_IMPL(pipe_bind_reuse_name) {
+/* A server that closes its listener but keeps serving the connections it
+ * accepted no longer holds the name: a successor can bind it at once. */
+TEST_IMPL(pipe_bind_after_listener_close) {
 #if defined(NO_SELF_CONNECT)
   RETURN_SKIP(NO_SELF_CONNECT);
 #endif
-  uv_pipe_t server1, server2, server3;
-  uv_pipe_t client1, client3;
-  uv_pipe_t conn1, conn3;
-  uv_connect_t connect_req1, connect_req3;
+  uv_pipe_t server1, server2;
+  uv_pipe_t client1, client2;
+  uv_pipe_t conn1, conn2;
+  uv_connect_t connect_req1, connect_req2;
   uv_loop_t* loop = uv_default_loop();
 
   ASSERT_OK(uv_pipe_init(loop, &server1, 0));
   server1.data = &conn1;
   ASSERT_OK(uv_pipe_bind(&server1, TEST_PIPENAME));
-  ASSERT_OK(uv_listen((uv_stream_t*) &server1, SOMAXCONN, connection_cb));
+  ASSERT_OK(uv_listen((uv_stream_t*) &server1, SOMAXCONN,
+                      rebind_connection_cb));
 
   ASSERT_OK(uv_pipe_init(loop, &client1, 0));
-  uv_pipe_connect(&connect_req1, &client1, TEST_PIPENAME, connect_cb);
+  uv_pipe_connect(&connect_req1, &client1, TEST_PIPENAME, rebind_connect_cb);
+  rebind_run_until(1);
 
-  reuse_run_until(1);
+  /* While server1 still listens, the name stays taken. */
+  ASSERT_OK(uv_pipe_init(loop, &server2, 0));
+  ASSERT_EQ(UV_EADDRINUSE, uv_pipe_bind(&server2, TEST_PIPENAME));
 
-  /* Closing the listener: the accepted connection still owns an instance. */
+  /* Close the listener: conn1 and client1 stay connected. */
+  uv_close((uv_handle_t*) &server2, close_cb);
   uv_close((uv_handle_t*) &server1, close_cb);
   ASSERT_OK(uv_run(loop, UV_RUN_DEFAULT));
 
-  /* A normal bind fails and unknown flags are rejected. */
   ASSERT_OK(uv_pipe_init(loop, &server2, 0));
-  ASSERT_EQ(UV_EADDRINUSE,
-            uv_pipe_bind2(&server2,
-                          TEST_PIPENAME,
-                          strlen(TEST_PIPENAME),
-                          0));
-  ASSERT_EQ(UV_EINVAL,
-            uv_pipe_bind2(&server2,
-                          TEST_PIPENAME,
-                          strlen(TEST_PIPENAME),
-                          1u << 2));
-  uv_close((uv_handle_t*) &server2, close_cb);
-  ASSERT_OK(uv_run(loop, UV_RUN_DEFAULT));
+  server2.data = &conn2;
+  ASSERT_OK(uv_pipe_bind(&server2, TEST_PIPENAME));
+  ASSERT_OK(uv_listen((uv_stream_t*) &server2, SOMAXCONN,
+                      rebind_connection_cb));
 
-  /* Reuse the name and new clients are accepted. */
-  ASSERT_OK(uv_pipe_init(loop, &server3, 0));
-  server3.data = &conn3;
-  ASSERT_OK(uv_pipe_bind2(&server3,
-                          TEST_PIPENAME,
-                          strlen(TEST_PIPENAME),
-                          UV_PIPE_REUSE_NAME));
-  ASSERT_OK(uv_listen((uv_stream_t*) &server3, SOMAXCONN, connection_cb));
-
-  ASSERT_OK(uv_pipe_init(loop, &client3, 0));
-  uv_pipe_connect(&connect_req3, &client3, TEST_PIPENAME, connect_cb);
-
-  reuse_run_until(2);
+  ASSERT_OK(uv_pipe_init(loop, &client2, 0));
+  uv_pipe_connect(&connect_req2, &client2, TEST_PIPENAME, rebind_connect_cb);
+  rebind_run_until(2);
 
   uv_close((uv_handle_t*) &client1, close_cb);
   uv_close((uv_handle_t*) &conn1, close_cb);
-  uv_close((uv_handle_t*) &client3, close_cb);
-  uv_close((uv_handle_t*) &conn3, close_cb);
-  uv_close((uv_handle_t*) &server3, close_cb);
-
+  uv_close((uv_handle_t*) &client2, close_cb);
+  uv_close((uv_handle_t*) &conn2, close_cb);
+  uv_close((uv_handle_t*) &server2, close_cb);
   ASSERT_OK(uv_run(loop, UV_RUN_DEFAULT));
   ASSERT_EQ(7, close_cb_called);
 
@@ -339,29 +323,49 @@ TEST_IMPL(pipe_bind_reuse_name) {
 }
 
 
-#else
+#ifdef _WIN32
+/* With no available instances, the bind probe misses a live server. */
+TEST_IMPL(pipe_bind_busy_server) {
+#if defined(NO_SELF_CONNECT)
+  RETURN_SKIP(NO_SELF_CONNECT);
+#endif
+  uv_pipe_t server1, server2;
+  uv_pipe_t client, conn, probe;
+  uv_connect_t connect_req;
+  uv_loop_t* loop = uv_default_loop();
 
-TEST_IMPL(pipe_bind_reuse_name) {
-  uv_pipe_t server;
+  ASSERT_OK(uv_pipe_init(loop, &server1, 0));
+  server1.data = &conn;
+  uv_pipe_pending_instances(&server1, 1);
+  ASSERT_OK(uv_pipe_bind(&server1, TEST_PIPENAME));
+  ASSERT_OK(uv_listen((uv_stream_t*) &server1, SOMAXCONN,
+                      rebind_connection_cb));
 
-  /* UV_PIPE_REUSE_NAME is ignored outside Windows. */
-  ASSERT_OK(uv_pipe_init(uv_default_loop(), &server, 0));
-  ASSERT_EQ(UV_EINVAL,
-            uv_pipe_bind2(&server,
-                          TEST_PIPENAME,
-                          strlen(TEST_PIPENAME),
-                          1u << 2));
-  ASSERT_OK(uv_pipe_bind2(&server,
-                          TEST_PIPENAME,
-                          strlen(TEST_PIPENAME),
-                          UV_PIPE_REUSE_NAME));
+  ASSERT_OK(uv_pipe_init(loop, &server2, 0));
+  ASSERT_EQ(UV_EADDRINUSE, uv_pipe_bind(&server2, TEST_PIPENAME));
 
-  uv_close((uv_handle_t*) &server, close_cb);
-  ASSERT_OK(uv_run(uv_default_loop(), UV_RUN_DEFAULT));
-  ASSERT_EQ(1, close_cb_called);
+  /* Connect before running the loop so the only instance is busy but has
+   * not yet been accepted. */
+  ASSERT_OK(uv_pipe_init(loop, &client, 0));
+  uv_pipe_connect(&connect_req, &client, TEST_PIPENAME, rebind_connect_cb);
+  ASSERT_OK(connection_cb_called);
+  ASSERT_OK(uv_pipe_bind(&server2, TEST_PIPENAME));
 
-  MAKE_VALGRIND_HAPPY(uv_default_loop());
+  /* Close server2 so only server1 can block the next bind after accepting. */
+  uv_close((uv_handle_t*) &server2, close_cb);
+  rebind_run_until(1);
+
+  ASSERT_OK(uv_pipe_init(loop, &probe, 0));
+  ASSERT_EQ(UV_EADDRINUSE, uv_pipe_bind(&probe, TEST_PIPENAME));
+
+  uv_close((uv_handle_t*) &probe, close_cb);
+  uv_close((uv_handle_t*) &client, close_cb);
+  uv_close((uv_handle_t*) &conn, close_cb);
+  uv_close((uv_handle_t*) &server1, close_cb);
+  ASSERT_OK(uv_run(loop, UV_RUN_DEFAULT));
+  ASSERT_EQ(5, close_cb_called);
+
+  MAKE_VALGRIND_HAPPY(loop);
   return 0;
 }
-
 #endif

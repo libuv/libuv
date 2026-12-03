@@ -87,7 +87,7 @@ int uv_pipe_bind2(uv_pipe_t* handle,
 
   pipe_fname = NULL;
 
-  if (flags & ~(UV_PIPE_NO_TRUNCATE | UV_PIPE_REUSE_NAME))
+  if (flags & ~UV_PIPE_NO_TRUNCATE)
     return UV_EINVAL;
 
   if (name == NULL)

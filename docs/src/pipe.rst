@@ -68,24 +68,30 @@ API
 
     Bind the pipe to a file path (Unix) or a name (Windows).
 
+    ``flags`` must be zero or ``UV_PIPE_NO_TRUNCATE``. Returns ``UV_EINVAL``
+    for unsupported flags without performing the bind operation.
+
     Supports Linux abstract namespace sockets. ``namelen`` must include
     the leading nul byte but not the trailing nul byte.
 
-    Valid values for ``flags`` are:
-
-      - ``UV_PIPE_NO_TRUNCATE``: On Unix, return ``UV_EINVAL`` when a path
-        exceeds ``sizeof(sockaddr_un.sun_path)`` bytes, typically between 92
-        and 108, instead of truncating it.
-      - ``UV_PIPE_REUSE_NAME``: On Windows, allow a successor server to bind
-        the same pipe name while instances created by the old server are still
-        connected. The old server must stop listening first, or new clients may
-        be routed to it. Ignored on other platforms.
-
-    Returns ``UV_EINVAL`` for unsupported flags without performing the bind
-    operation.
-
     .. versionadded:: 1.46.0
-    .. versionchanged:: 1.54.0 added the ``UV_PIPE_REUSE_NAME`` flag.
+
+    .. note::
+        Paths on Unix get truncated to ``sizeof(sockaddr_un.sun_path)`` bytes,
+        typically between 92 and 108 bytes, unless the ``UV_PIPE_NO_TRUNCATE``
+        flag is specified, in which case an ``UV_EINVAL`` error is returned.
+
+    .. note::
+        Returns ``UV_EADDRINUSE`` while another server is listening on the
+        name. Connections a server has already accepted do not keep the name
+        in use once its listening handle is closed, so a successor can bind
+        it while they are still being served. On Windows this is checked by
+        looking for a pipe instance waiting for a client, so a server whose
+        pending instances are all connected but not yet accepted with
+        :c:func:`uv_accept` may go unnoticed.
+
+    .. versionchanged:: 1.54.0 on Windows, connections left by a closed
+        listener no longer cause ``UV_EADDRINUSE``.
 
 .. c:function:: void uv_pipe_connect(uv_connect_t* req, uv_pipe_t* handle, const char* name, uv_connect_cb cb)
 

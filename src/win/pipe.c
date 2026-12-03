@@ -617,6 +617,56 @@ static int pipe_alloc_accept(uv_loop_t* loop, uv_pipe_t* handle,
 }
 
 
+/* Create the first instance of a server's pipe name, refusing the name while
+ * another server is listening on it, like bind() on Unix.
+ *
+ * FILE_FLAG_FIRST_PIPE_INSTANCE alone is stricter than that: it refuses the
+ * name while any instance exists, including the connections a previous server
+ * accepted and is still serving after it closed its listener. On Unix those
+ * connections do not hold the name, and a successor can bind at once. So when
+ * the name is taken but no instance is waiting for a client, join it as one
+ * more instance. The pipe's DACL, set by whoever created the name, still
+ * decides whether we may.
+ *
+ * This check is advisory, like a socket path on Unix. A live server whose
+ * instances are all connected and not yet re-armed by uv_accept() looks the
+ * same as one that has stopped listening, and a server may start listening
+ * again between the probe and the create. Returns a Windows error code. */
+static DWORD pipe_alloc_first_accept(uv_loop_t* loop,
+                                     uv_pipe_t* handle,
+                                     uv_pipe_accept_t* req) {
+  DWORD err;
+
+  if (pipe_alloc_accept(loop, handle, req, TRUE))
+    return ERROR_SUCCESS;
+
+  err = GetLastError();
+  if (err != ERROR_ACCESS_DENIED)
+    return err;
+
+  /* Returns at once if an instance is available. Use the shortest explicit
+   * timeout; 0 selects the server's default timeout. Timer resolution and
+   * scheduling can make the actual wait longer than 1 ms. */
+  if (WaitNamedPipeW(handle->name, 1))
+    return ERROR_ACCESS_DENIED;
+
+  err = GetLastError();
+  if (err == ERROR_FILE_NOT_FOUND) {
+    /* Every instance closed after the first attempt: claim the name anew. */
+    if (pipe_alloc_accept(loop, handle, req, TRUE))
+      return ERROR_SUCCESS;
+    return GetLastError();
+  }
+
+  if (err != ERROR_SEM_TIMEOUT)
+    return ERROR_ACCESS_DENIED;
+
+  if (pipe_alloc_accept(loop, handle, req, FALSE))
+    return ERROR_SUCCESS;
+  return GetLastError();
+}
+
+
 static DWORD WINAPI pipe_shutdown_thread_proc(void* parameter) {
   uv_loop_t* loop;
   uv_pipe_t* handle;
@@ -763,7 +813,7 @@ int uv_pipe_bind2(uv_pipe_t* handle,
   uv_pipe_accept_t* req;
   char* name_copy;
 
-  if (flags & ~(UV_PIPE_NO_TRUNCATE | UV_PIPE_REUSE_NAME)) {
+  if (flags & ~UV_PIPE_NO_TRUNCATE) {
     return UV_EINVAL;
   }
 
@@ -823,17 +873,10 @@ int uv_pipe_bind2(uv_pipe_t* handle,
     goto error;
   }
 
-  /*
-   * FILE_FLAG_FIRST_PIPE_INSTANCE prevents creating a pipe if any instance
-   * with the given name already exists.
-   * UV_PIPE_REUSE_NAME skips this flag, allowing a successor server to bind
-   * the same name.
-   */
-  if (!pipe_alloc_accept(loop,
-                         handle,
-                         &handle->pipe.serv.accept_reqs[0],
-                         (flags & UV_PIPE_REUSE_NAME) == 0)) {
-    err = GetLastError();
+  err = pipe_alloc_first_accept(loop,
+                                handle,
+                                &handle->pipe.serv.accept_reqs[0]);
+  if (err != ERROR_SUCCESS) {
     if (err == ERROR_ACCESS_DENIED) {
       err = UV_EADDRINUSE;
     } else if (err == ERROR_PATH_NOT_FOUND || err == ERROR_INVALID_NAME) {

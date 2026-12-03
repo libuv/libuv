@@ -229,7 +229,10 @@ TEST_DECLARE   (pipe_bind_error_addrinuse)
 TEST_DECLARE   (pipe_bind_error_addrinuse_pending_instances)
 TEST_DECLARE   (pipe_bind_error_addrnotavail)
 TEST_DECLARE   (pipe_bind_error_inval)
-TEST_DECLARE   (pipe_bind_reuse_name)
+TEST_DECLARE   (pipe_bind_after_listener_close)
+#ifdef _WIN32
+TEST_DECLARE   (pipe_bind_busy_server)
+#endif
 TEST_DECLARE   (pipe_connect_close_multiple)
 TEST_DECLARE   (pipe_connect_multiple)
 TEST_DECLARE   (pipe_listen_without_bind)
@@ -925,7 +928,10 @@ TASK_LIST_START
   TEST_ENTRY  (pipe_bind_error_addrinuse_pending_instances)
   TEST_ENTRY  (pipe_bind_error_addrnotavail)
   TEST_ENTRY  (pipe_bind_error_inval)
-  TEST_ENTRY  (pipe_bind_reuse_name)
+  TEST_ENTRY  (pipe_bind_after_listener_close)
+#ifdef _WIN32
+  TEST_ENTRY  (pipe_bind_busy_server)
+#endif
   TEST_ENTRY  (pipe_connect_close_multiple)
   TEST_ENTRY  (pipe_connect_multiple)
   TEST_ENTRY  (pipe_listen_without_bind)
