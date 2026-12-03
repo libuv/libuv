@@ -254,7 +254,7 @@ static int uv__async_start(uv_loop_t* loop) {
     pipefd[1] = -1;
 
     /* When using EVFILT_USER event to wake up the kqueue, this event must be
-     * registered beforehand. Otherwise, calling kevent64() to issue an
+     * registered beforehand. Otherwise, calling kevent() to issue an
      * unregistered EVFILT_USER event will get an ENOENT.
      * Since uv__async_send() may happen before uv__io_poll() with multi-threads,
      * we can't defer this registration of EVFILT_USER event as we did for other
