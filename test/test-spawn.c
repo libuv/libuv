@@ -36,6 +36,7 @@
 # define putenv _putenv
 # define close _close
 #else
+# include <limits.h>
 # include <unistd.h>
 # include <sys/wait.h>
 #endif
@@ -274,6 +275,63 @@ TEST_IMPL(spawn_fails_stdio_close) {
   ASSERT_OK(uv_run(loop, UV_RUN_DEFAULT));
 
   MAKE_VALGRIND_HAPPY(loop);
+  return 0;
+}
+
+
+/* When every PATH entry is at least PATH_MAX bytes long, uv_spawn() must
+ * return a negative error code rather than a positive value. */
+TEST_IMPL(spawn_fails_long_path_entry) {
+  char* env[2];
+  char* path;
+  size_t path_len;
+  int r;
+
+#ifdef PATH_MAX
+  path_len = PATH_MAX;
+#else
+  path_len = 8192;
+#endif
+
+  /* Room for "PATH=" + <path_len> + ":" + <path_len + 1> + NUL. */
+  path = malloc(5 + path_len + 1 + (path_len + 1) + 1);
+  ASSERT_NOT_NULL(path);
+
+  /* Single PATH entry of length PATH_MAX. */
+  memcpy(path, "PATH=", 5);
+  memset(path + 5, 'a', path_len);
+  path[5 + path_len] = '\0';
+
+  env[0] = path;
+  env[1] = NULL;
+
+  init_process_options("", fail_cb);
+  options.file = options.args[0] = "program-that-had-better-not-exist";
+  options.env = env;
+
+  /* uv__spawn_resolve_and_spawn() skips entries >= PATH_MAX and returns
+   * UV_ENOENT; the fork()/execvp() fallback may return UV_ENAMETOOLONG. */
+  r = uv_spawn(uv_default_loop(), &process, &options);
+  ASSERT_LT(r, 0);
+  ASSERT(r == UV_ENOENT || r == UV_ENAMETOOLONG);
+  ASSERT_OK(uv_is_active((uv_handle_t*) &process));
+  uv_close((uv_handle_t*) &process, NULL);
+  ASSERT_OK(uv_run(uv_default_loop(), UV_RUN_DEFAULT));
+
+  /* Multiple PATH entries, all >= PATH_MAX. */
+  path[5 + path_len] = ':';
+  memset(path + 5 + path_len + 1, 'a', path_len + 1);
+  path[5 + path_len * 2 + 2] = '\0';
+
+  r = uv_spawn(uv_default_loop(), &process, &options);
+  ASSERT_LT(r, 0);
+  ASSERT(r == UV_ENOENT || r == UV_ENAMETOOLONG);
+  ASSERT_OK(uv_is_active((uv_handle_t*) &process));
+  uv_close((uv_handle_t*) &process, NULL);
+  ASSERT_OK(uv_run(uv_default_loop(), UV_RUN_DEFAULT));
+
+  free(path);
+  MAKE_VALGRIND_HAPPY(uv_default_loop());
   return 0;
 }
 #endif
