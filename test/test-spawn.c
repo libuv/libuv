@@ -2463,3 +2463,49 @@ TEST_IMPL(spawn_empty_command_line) {
   MAKE_VALGRIND_HAPPY(uv_default_loop());
   return 0;
 }
+
+#ifdef __linux__
+static uv_process_t sibling_processes[2];
+
+static void close_sibling_exit_cb(uv_process_t* process,
+                                  int64_t exit_status,
+                                  int term_signal) {
+  int i;
+
+  exit_cb_called++;
+  ASSERT_EQ(1, exit_cb_called);
+  ASSERT_EQ(1, exit_status);
+  ASSERT_OK(term_signal);
+
+  for (i = 0; i < 2; i++)
+    uv_close((uv_handle_t*) &sibling_processes[i], close_cb);
+}
+
+
+TEST_IMPL(spawn_exit_cb_closes_sibling) {
+  siginfo_t info;
+  int i;
+
+  init_process_options("spawn_helper1", close_sibling_exit_cb);
+
+  for (i = 0; i < 2; i++)
+    ASSERT_OK(uv_spawn(uv_default_loop(), &sibling_processes[i], &options));
+
+  /* Wait for both children to exit without reaping them, so that a single
+   * SIGCHLD dispatch finds both of them.
+   */
+  for (i = 0; i < 2; i++)
+    ASSERT_OK(waitid(P_PID,
+                     sibling_processes[i].pid,
+                     &info,
+                     WEXITED | WNOWAIT));
+
+  ASSERT_OK(uv_run(uv_default_loop(), UV_RUN_DEFAULT));
+
+  ASSERT_EQ(1, exit_cb_called);
+  ASSERT_EQ(2, close_cb_called);
+
+  MAKE_VALGRIND_HAPPY(uv_default_loop());
+  return 0;
+}
+#endif
