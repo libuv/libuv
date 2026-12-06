@@ -868,6 +868,9 @@ static void uv__iou_submit(struct uv__iou* iou) {
                         *iou->sqtail + 1,
                         memory_order_release);
 
+  /* Order tail store before sqflags load to avoid missing NEED_WAKEUP. */
+  atomic_thread_fence(memory_order_seq_cst);
+
   flags = atomic_load_explicit((_Atomic uint32_t*) iou->sqflags,
                                memory_order_acquire);
 
