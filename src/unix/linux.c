@@ -839,7 +839,7 @@ static struct uv__io_uring_sqe* uv__iou_get_sqe(struct uv__iou* iou,
   tail = *iou->sqtail;
   mask = iou->sqmask;
 
-  if ((head & mask) == ((tail + 1) & mask))
+  if (tail - head == mask + 1)
     return NULL;  /* No room in ring buffer. TODO(bnoordhuis) maybe flush it? */
 
   slot = tail & mask;
