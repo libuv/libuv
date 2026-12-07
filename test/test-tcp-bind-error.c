@@ -110,6 +110,41 @@ TEST_IMPL(tcp_bind_error_addrinuse_listen) {
 }
 
 
+TEST_IMPL(tcp_bind_error_addrinuse_retry) {
+  struct sockaddr_in addr;
+  uv_tcp_t server;
+  int addrlen;
+  int i;
+
+  ASSERT_OK(uv_tcp_init(uv_default_loop(), &server));
+
+  /* tcp4_echo_server keeps this port in use throughout the test. */
+  ASSERT_OK(uv_ip4_addr("127.0.0.1", TEST_PORT, &addr));
+  for (i = 0; i < 2; i++) {
+    ASSERT_OK(uv_tcp_bind(&server, (const struct sockaddr*) &addr, 0));
+    addrlen = sizeof(addr);
+    ASSERT_EQ(UV_EADDRINUSE,
+              uv_tcp_getsockname(&server, (struct sockaddr*) &addr, &addrlen));
+    ASSERT_EQ(UV_EADDRINUSE, uv_listen((uv_stream_t*) &server, 128, NULL));
+  }
+
+  /* A successful bind on the same handle must clear the previous error. */
+  ASSERT_OK(uv_ip4_addr("127.0.0.1", 0, &addr));
+  ASSERT_OK(uv_tcp_bind(&server, (const struct sockaddr*) &addr, 0));
+  addrlen = sizeof(addr);
+  ASSERT_OK(uv_tcp_getsockname(&server, (struct sockaddr*) &addr, &addrlen));
+  ASSERT_NE(0, addr.sin_port);
+  ASSERT_OK(uv_listen((uv_stream_t*) &server, 128, NULL));
+
+  uv_close((uv_handle_t*) &server, close_cb);
+  ASSERT_OK(uv_run(uv_default_loop(), UV_RUN_DEFAULT));
+  ASSERT_EQ(1, close_cb_called);
+
+  MAKE_VALGRIND_HAPPY(uv_default_loop());
+  return 0;
+}
+
+
 TEST_IMPL(tcp_bind_error_addrnotavail_1) {
   struct sockaddr_in addr;
   uv_tcp_t server;
