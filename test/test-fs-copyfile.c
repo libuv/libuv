@@ -22,6 +22,10 @@
 #include "uv.h"
 #include "task.h"
 
+#ifdef _WIN32
+# include <winioctl.h>
+#endif
+
 #if defined(__unix__) || defined(__POSIX__) || \
     defined(__APPLE__) || defined(__sun) || \
     defined(_AIX) || defined(__MVS__) || \
@@ -37,6 +41,26 @@ static const char fixture[] = "test/fixtures/load_error.node";
 static const char dst[] = "test_file_dst";
 static int result_check_count;
 
+#ifdef _WIN32
+static int supports_block_refcounting(void) {
+  char cwd[MAX_PATH];
+  char root[MAX_PATH];
+  DWORD flags;
+
+  ASSERT_GT(GetCurrentDirectoryA(sizeof(cwd), cwd), 0);
+  ASSERT(GetVolumePathNameA(cwd, root, sizeof(root)));
+  ASSERT(GetVolumeInformationA(root,
+                               NULL,
+                               0,
+                               NULL,
+                               NULL,
+                               &flags,
+                               NULL,
+                               0));
+
+  return flags & FILE_SUPPORTS_BLOCK_REFCOUNTING;
+}
+#endif
 
 static void fail_cb(uv_fs_t* req) {
   FATAL("fail_cb should not have been called");
@@ -203,12 +227,44 @@ TEST_FS_IMPL(fs_copyfile) {
   ASSERT_OK(r);
   handle_result(&req);
 
+#ifdef _WIN32
+  if (supports_block_refcounting()) {
+    /* Cloning preserves the read-only attribute. */
+    unlink(src);
+    unlink(dst);
+    touch_file(src, 4097);
+    ASSERT_OK(uv_fs_chmod(NULL, &req, src, 0444, NULL));
+    uv_fs_req_cleanup(&req);
+
+    r = uv_fs_copyfile(NULL,
+                       &req,
+                       src,
+                       dst,
+                       UV_FS_COPYFILE_FICLONE_FORCE,
+                       NULL);
+    ASSERT_OK(r);
+    handle_result(&req);
+
+    ASSERT_OK(uv_fs_chmod(NULL, &req, src, 0644, NULL));
+    uv_fs_req_cleanup(&req);
+    ASSERT_OK(uv_fs_chmod(NULL, &req, dst, 0644, NULL));
+    uv_fs_req_cleanup(&req);
+    unlink(src);
+  }
+#endif
+
   /* Copies file using UV_FS_COPYFILE_FICLONE_FORCE. */
   unlink(dst);
   r = uv_fs_copyfile(NULL, &req, fixture, dst, UV_FS_COPYFILE_FICLONE_FORCE,
                      NULL);
+#ifdef _WIN32
+  if (supports_block_refcounting())
+    ASSERT_OK(r);
+  else
+    ASSERT_LE(r, 0);
+#else
   ASSERT_LE(r, 0);
-
+#endif
   if (r == 0)
     handle_result(&req);
 
@@ -239,7 +295,14 @@ TEST_FS_IMPL(fs_copyfile) {
 
 TEST_FS_IMPL(fs_copyfile_mtime) {
   const char src[] = "test_file_src";
+  int flags[] = {0, UV_FS_COPYFILE_FICLONE, UV_FS_COPYFILE_FICLONE_FORCE};
+  size_t count;
+  size_t i;
+  size_t j;
   uv_fs_t req;
+  uv_file file;
+  uv_buf_t buf;
+  char contents[64];
   int r;
 
   /* Writing the data must not leave the destination with the current time
@@ -252,15 +315,61 @@ TEST_FS_IMPL(fs_copyfile_mtime) {
   ASSERT_OK(r);
   uv_fs_req_cleanup(&req);
 
-  r = uv_fs_copyfile(NULL, &req, src, dst, 0, NULL);
-  ASSERT_OK(r);
+  count = 2;
+#ifdef _WIN32
+  if (supports_block_refcounting())
+    count = 3;
+#endif
+  for (i = 0; i < count; i++) {
+    if (i != 0)
+      touch_file(dst, 0);
+    r = uv_fs_copyfile(NULL, &req, src, dst, flags[i], NULL);
+    ASSERT_OK(r);
+    uv_fs_req_cleanup(&req);
+
+    r = uv_fs_stat(NULL, &req, dst, NULL);
+    ASSERT_OK(r);
+    ASSERT_EQ(req.statbuf.st_size, 64);
+    ASSERT_EQ(req.statbuf.st_mtim.tv_sec, 1000000000);
+    uv_fs_req_cleanup(&req);
+
+    file = uv_fs_open(NULL, &req, dst, UV_FS_O_RDONLY, 0, NULL);
+    ASSERT_GE(file, 0);
+    uv_fs_req_cleanup(&req);
+    buf = uv_buf_init(contents, sizeof contents);
+    r = uv_fs_read(NULL, &req, file, &buf, 1, 0, NULL);
+    ASSERT_EQ(r, sizeof contents);
+    uv_fs_req_cleanup(&req);
+    r = uv_fs_close(NULL, &req, file, NULL);
+    ASSERT_OK(r);
+    uv_fs_req_cleanup(&req);
+    for (j = 0; j < sizeof contents; j++)
+      ASSERT_EQ(contents[j], 'a');
+  }
+
+#ifdef _WIN32
+  r = uv_fs_copyfile(NULL,
+                     &req,
+                     src,
+                     dst,
+                     UV_FS_COPYFILE_EXCL | UV_FS_COPYFILE_FICLONE_FORCE,
+                     NULL);
+  ASSERT_EQ(r, UV_EEXIST);
   uv_fs_req_cleanup(&req);
 
-  r = uv_fs_stat(NULL, &req, dst, NULL);
-  ASSERT_OK(r);
-  ASSERT_EQ(req.statbuf.st_size, 64);
-  ASSERT_EQ(req.statbuf.st_mtim.tv_sec, 1000000000);
-  uv_fs_req_cleanup(&req);
+  if (count == 2) {
+    touch_file(src, 128);
+    r = uv_fs_copyfile(NULL, &req, src, dst, UV_FS_COPYFILE_FICLONE_FORCE, NULL);
+    ASSERT_EQ(r, UV_ENOTSUP);
+    uv_fs_req_cleanup(&req);
+
+    r = uv_fs_stat(NULL, &req, dst, NULL);
+    ASSERT_OK(r);
+    ASSERT_EQ(req.statbuf.st_size, 64);
+    ASSERT_EQ(req.statbuf.st_mtim.tv_sec, 1000000000);
+    uv_fs_req_cleanup(&req);
+  }
+#endif
 
   unlink(src);
   unlink(dst);
