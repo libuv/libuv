@@ -327,7 +327,7 @@ void uv__tcp_endgame(uv_loop_t* loop, uv_tcp_t* handle) {
       for (i = 0; i < uv_simultaneous_server_accepts; i++) {
         req = &handle->tcp.serv.accept_reqs[i];
         if (req->wait_handle != INVALID_HANDLE_VALUE) {
-          UnregisterWait(req->wait_handle);
+          uv__unregister_wait(req->wait_handle);
           req->wait_handle = INVALID_HANDLE_VALUE;
         }
         if (req->event_handle != NULL) {
@@ -344,7 +344,7 @@ void uv__tcp_endgame(uv_loop_t* loop, uv_tcp_t* handle) {
   if (handle->flags & UV_HANDLE_CONNECTION &&
       handle->flags & UV_HANDLE_EMULATE_IOCP) {
     if (handle->read_req.wait_handle != INVALID_HANDLE_VALUE) {
-      UnregisterWait(handle->read_req.wait_handle);
+      uv__unregister_wait(handle->read_req.wait_handle);
       handle->read_req.wait_handle = INVALID_HANDLE_VALUE;
     }
     if (handle->read_req.event_handle != NULL) {
@@ -436,15 +436,20 @@ static int uv__tcp_try_bind(uv_tcp_t* handle,
 }
 
 
-static void CALLBACK post_completion(void* context, BOOLEAN timed_out) {
+static void CALLBACK post_completion(PTP_CALLBACK_INSTANCE instance,
+                                     void* context,
+                                     PTP_WAIT wait,
+                                     TP_WAIT_RESULT wait_result) {
   uv_req_t* req;
   uv_tcp_t* handle;
 
+  (void) instance;
+  (void) wait;
   req = (uv_req_t*) context;
   assert(req != NULL);
   handle = (uv_tcp_t*)req->data;
   assert(handle != NULL);
-  assert(!timed_out);
+  assert(wait_result == WAIT_OBJECT_0);
 
   if (!PostQueuedCompletionStatus(handle->loop->iocp,
                                   req->u.io.overlapped.InternalHigh,
@@ -455,15 +460,21 @@ static void CALLBACK post_completion(void* context, BOOLEAN timed_out) {
 }
 
 
-static void CALLBACK post_write_completion(void* context, BOOLEAN timed_out) {
+static void CALLBACK post_write_completion(PTP_CALLBACK_INSTANCE instance,
+                                           void* context,
+                                           PTP_WAIT wait,
+                                           TP_WAIT_RESULT wait_result) {
   uv_write_t* req;
   uv_tcp_t* handle;
+
+  (void) instance;
+  SetThreadpoolWait(wait, NULL, NULL);
 
   req = (uv_write_t*) context;
   assert(req != NULL);
   handle = (uv_tcp_t*)req->handle;
   assert(handle != NULL);
-  assert(!timed_out);
+  assert(wait_result == WAIT_OBJECT_0);
 
   if (!PostQueuedCompletionStatus(handle->loop->iocp,
                                   req->u.io.overlapped.InternalHigh,
@@ -528,9 +539,10 @@ static void uv__tcp_queue_accept(uv_tcp_t* handle, uv_tcp_accept_t* req) {
     handle->reqs_pending++;
     if (handle->flags & UV_HANDLE_EMULATE_IOCP &&
         req->wait_handle == INVALID_HANDLE_VALUE &&
-        !RegisterWaitForSingleObject(&req->wait_handle,
-          req->event_handle, post_completion, (void*) req,
-          INFINITE, WT_EXECUTEINWAITTHREAD)) {
+        !uv__register_wait(&req->wait_handle,
+                           req->event_handle,
+                           post_completion,
+                           req)) {
       SET_REQ_ERROR(req, GetLastError());
       uv__insert_pending_req(loop, (uv_req_t*)req);
     }
@@ -593,9 +605,10 @@ static void uv__tcp_queue_read(uv_loop_t* loop, uv_tcp_t* handle) {
     /* The req will be processed with IOCP. */
     if (handle->flags & UV_HANDLE_EMULATE_IOCP &&
         req->wait_handle == INVALID_HANDLE_VALUE &&
-        !RegisterWaitForSingleObject(&req->wait_handle,
-          req->event_handle, post_completion, (void*) req,
-          INFINITE, WT_EXECUTEINWAITTHREAD)) {
+        !uv__register_wait(&req->wait_handle,
+                           req->event_handle,
+                           post_completion,
+                           req)) {
       SET_REQ_ERROR(req, GetLastError());
       uv__insert_pending_req(loop, (uv_req_t*)req);
     }
@@ -998,9 +1011,10 @@ int uv__tcp_write(uv_loop_t* loop,
     REGISTER_HANDLE_REQ(loop, handle);
     handle->write_queue_size += req->u.io.queued_bytes;
     if (handle->flags & UV_HANDLE_EMULATE_IOCP &&
-        !RegisterWaitForSingleObject(&req->wait_handle,
-          req->event_handle, post_write_completion, (void*) req,
-          INFINITE, WT_EXECUTEINWAITTHREAD | WT_EXECUTEONLYONCE)) {
+        !uv__register_wait(&req->wait_handle,
+                           req->event_handle,
+                           post_write_completion,
+                           req)) {
       SET_REQ_ERROR(req, GetLastError());
       uv__insert_pending_req(loop, (uv_req_t*)req);
     }
@@ -1188,7 +1202,7 @@ void uv__process_tcp_write_req(uv_loop_t* loop, uv_tcp_t* handle,
 
   if (handle->flags & UV_HANDLE_EMULATE_IOCP) {
     if (req->wait_handle != INVALID_HANDLE_VALUE) {
-      UnregisterWait(req->wait_handle);
+      uv__unregister_wait(req->wait_handle);
       req->wait_handle = INVALID_HANDLE_VALUE;
     }
     if (req->event_handle != NULL) {

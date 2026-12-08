@@ -52,6 +52,11 @@ uv_sGetHostNameW pGetHostNameW;
 /* api-ms-win-core-file-l2-1-4.dll function pointer */
 sGetFileInformationByName pGetFileInformationByName;
 
+static TP_CALLBACK_ENVIRON uv__threadpool_work_environment;
+static TP_CALLBACK_ENVIRON uv__threadpool_wait_environment;
+static PTP_CLEANUP_GROUP uv__threadpool_cleanup_group;
+
+
 void uv__winapi_init(void) {
   HMODULE ntdll_module;
   HMODULE powrprof_module;
@@ -178,4 +183,75 @@ void uv__winapi_init(void) {
                             "GetFileInformationByName");
     pGetFileInformationByName = u.pGetFileInformationByName;
   }
+
+  InitializeThreadpoolEnvironment(&uv__threadpool_work_environment);
+  InitializeThreadpoolEnvironment(&uv__threadpool_wait_environment);
+  uv__threadpool_cleanup_group = CreateThreadpoolCleanupGroup();
+  if (uv__threadpool_cleanup_group == NULL)
+    uv_fatal_error(GetLastError(), "CreateThreadpoolCleanupGroup");
+  SetThreadpoolCallbackCleanupGroup(&uv__threadpool_work_environment,
+                                    uv__threadpool_cleanup_group,
+                                    NULL);
+  SetThreadpoolCallbackCleanupGroup(&uv__threadpool_wait_environment,
+                                    uv__threadpool_cleanup_group,
+                                    NULL);
+  SetThreadpoolCallbackRunsLong(&uv__threadpool_work_environment);
+}
+
+
+BOOL uv__queue_work(PTP_WORK_CALLBACK callback, void* context) {
+  PTP_WORK work;
+
+  work = CreateThreadpoolWork(callback,
+                              context,
+                              &uv__threadpool_work_environment);
+  if (work == NULL)
+    return FALSE;
+
+  SubmitThreadpoolWork(work);
+  return TRUE;
+}
+
+
+BOOL uv__register_wait(HANDLE* wait_handle,
+                      HANDLE object,
+                      PTP_WAIT_CALLBACK callback,
+                      void* context) {
+  PTP_WAIT wait;
+
+  wait = CreateThreadpoolWait(callback,
+                              context,
+                              &uv__threadpool_wait_environment);
+  if (wait == NULL)
+    return FALSE;
+
+  *wait_handle = (HANDLE) wait;
+  SetThreadpoolWait(wait, object, NULL);
+  return TRUE;
+}
+
+
+void uv__unregister_wait(HANDLE wait_handle) {
+  uv__unregister_wait_sync(wait_handle);
+}
+
+
+void uv__unregister_wait_sync(HANDLE wait_handle) {
+  PTP_WAIT wait = (PTP_WAIT) wait_handle;
+
+  SetThreadpoolWait(wait, NULL, NULL);
+  WaitForThreadpoolWaitCallbacks(wait, TRUE);
+  CloseThreadpoolWait(wait);
+}
+
+
+void uv__win_threadpool_cleanup(void) {
+  if (uv__threadpool_cleanup_group == NULL)
+    return;
+
+  CloseThreadpoolCleanupGroupMembers(uv__threadpool_cleanup_group, TRUE, NULL);
+  CloseThreadpoolCleanupGroup(uv__threadpool_cleanup_group);
+  uv__threadpool_cleanup_group = NULL;
+  DestroyThreadpoolEnvironment(&uv__threadpool_work_environment);
+  DestroyThreadpoolEnvironment(&uv__threadpool_wait_environment);
 }
