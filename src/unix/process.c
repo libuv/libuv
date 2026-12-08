@@ -459,6 +459,10 @@ static void uv__process_child_init(const uv_process_options_t* options,
   if (sigprocmask(SIG_SETMASK, &signewset, NULL) != 0)
     abort();
 
+  /* glibc's execvp() can return -1 without setting errno when every PATH
+   * entry is >= PATH_MAX; seed errno so uv__write_errno() reports UV_ENOENT
+   * instead of 0 or a stale error. */
+  errno = ENOENT;
 #ifdef __MVS__
   execvpe(options->file, options->args, environ);
 #else
@@ -838,7 +842,7 @@ static int uv__spawn_resolve_and_spawn(const uv_process_options_t* options,
   int seen_eacces;
 
   path = NULL;
-  err = -1;
+  err = ENOENT;
   seen_eacces = 0;
 
   /* Short circuit for erroneous case */

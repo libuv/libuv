@@ -354,6 +354,7 @@ TEST_DECLARE   (socket_buffer_size)
 TEST_DECLARE   (spawn_fails)
 #ifndef _WIN32
 TEST_DECLARE   (spawn_fails_check_for_waitpid_cleanup)
+TEST_DECLARE   (spawn_fails_long_path_entry)
 TEST_DECLARE   (spawn_fails_stdio_close)
 #endif
 TEST_DECLARE   (spawn_empty_env)
@@ -1106,6 +1107,7 @@ TASK_LIST_START
   TEST_ENTRY  (spawn_fails)
 #ifndef _WIN32
   TEST_ENTRY  (spawn_fails_check_for_waitpid_cleanup)
+  TEST_ENTRY  (spawn_fails_long_path_entry)
   TEST_ENTRY  (spawn_fails_stdio_close)
 #endif
   TEST_ENTRY  (spawn_empty_env)
