@@ -505,6 +505,11 @@ static void uv__spawn_init_posix_spawn(void) {
    * Unices in that it returns 0 instead of EACCES or ENOENT for paths
    * that don't exist. See https://github.com/libuv/libuv/issues/5240.
    */
+#elif defined(__DragonFly__)
+  /* Always use fork(). Its posix_spawn() resets signals 1 to _SIG_MAXSIG
+   * inclusive, but sigaction() rejects _SIG_MAXSIG itself, so the full set
+   * passed to posix_spawnattr_setsigdefault() fails every spawn with EINVAL.
+   */
 #else
 #if !defined(__linux__) && !defined(_AIX) && !defined(__PASE__)
   posix_spawn_works = 1;
