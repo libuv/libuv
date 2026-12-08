@@ -182,7 +182,11 @@ void uv__udp_io(uv_loop_t* loop, uv__io_t* w, unsigned int revents) {
   if (revents & POLLERR)
     revents |= POLLIN | POLLOUT;
 
-  if (revents & (POLLIN | POLLERR))
+  /* A send-only handle has no recv_cb or alloc_cb, but on Linux it still
+   * gets POLLERR, e.g. after an ICMP port unreachable on a connected socket.
+   * The error is then reported to the send callback instead.
+   */
+  if ((revents & (POLLIN | POLLERR)) && handle->recv_cb != NULL)
     uv__udp_recvmsg(handle, 0);
 
   /* Just Linux support for now. */
