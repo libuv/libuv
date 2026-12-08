@@ -281,6 +281,11 @@ API
     do so automatically when it is unloaded but it can be instructed to perform
     cleanup manually.
 
+    On Windows, this waits for libuv's system thread-pool callbacks to finish
+    and stops its console watcher threads. Embedders that unload libuv from a
+    DLL must call :c:func:`uv_library_shutdown` before unloading the DLL. Do not
+    call it from ``DllMain``.
+
     .. warning:: Only call :c:func:`uv_library_shutdown` once.
 
     .. warning:: Don't call :c:func:`uv_library_shutdown` when there are

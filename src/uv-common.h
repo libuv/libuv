@@ -256,6 +256,11 @@ void uv__timer_close(uv_timer_t* handle);
 void uv__process_title_cleanup(void);
 void uv__signal_cleanup(void);
 void uv__threadpool_cleanup(void);
+#ifdef _WIN32
+void uv__console_stop(void);
+void uv__console_cleanup(void);
+void uv__win_threadpool_cleanup(void);
+#endif
 
 #define uv__has_active_reqs(loop)                                             \
   ((loop)->active_reqs.count > 0)

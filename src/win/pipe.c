@@ -617,10 +617,15 @@ static int pipe_alloc_accept(uv_loop_t* loop, uv_pipe_t* handle,
 }
 
 
-static DWORD WINAPI pipe_shutdown_thread_proc(void* parameter) {
+static void CALLBACK pipe_shutdown_thread_proc(PTP_CALLBACK_INSTANCE instance,
+                                               void* parameter,
+                                               PTP_WORK work) {
   uv_loop_t* loop;
   uv_pipe_t* handle;
   uv_shutdown_t* req;
+
+  (void) instance;
+  (void) work;
 
   req = (uv_shutdown_t*) parameter;
   assert(req);
@@ -633,8 +638,7 @@ static DWORD WINAPI pipe_shutdown_thread_proc(void* parameter) {
 
   /* Post completed */
   POST_COMPLETION_FOR_REQ(loop, req);
-
-  return 0;
+  CloseThreadpoolWork(work);
 }
 
 
@@ -676,9 +680,7 @@ void uv__pipe_shutdown(uv_loop_t* loop, uv_pipe_t* handle, uv_shutdown_t *req) {
   }
 
   /* Run FlushFileBuffers in the thread pool. */
-  result = QueueUserWorkItem(pipe_shutdown_thread_proc,
-                             req,
-                             WT_EXECUTELONGFUNCTION);
+  result = uv__queue_work(pipe_shutdown_thread_proc, req);
   if (!result) {
     SET_REQ_ERROR(req, GetLastError());
     handle->flags |= UV_HANDLE_WRITABLE; /* Questionable. */
@@ -859,12 +861,17 @@ error:
 }
 
 
-static DWORD WINAPI pipe_connect_thread_proc(void* parameter) {
+static void CALLBACK pipe_connect_thread_proc(PTP_CALLBACK_INSTANCE instance,
+                                              void* parameter,
+                                              PTP_WORK work) {
   uv_loop_t* loop;
   uv_pipe_t* handle;
   uv_connect_t* req;
   HANDLE pipeHandle = INVALID_HANDLE_VALUE;
   DWORD duplex_flags;
+
+  (void) instance;
+  (void) work;
 
   req = (uv_connect_t*) parameter;
   assert(req);
@@ -896,8 +903,7 @@ static DWORD WINAPI pipe_connect_thread_proc(void* parameter) {
 
   /* Post completed */
   POST_COMPLETION_FOR_REQ(loop, req);
-
-  return 0;
+  CloseThreadpoolWork(work);
 }
 
 
@@ -998,9 +1004,7 @@ int uv_pipe_connect2(uv_connect_t* req,
       memcpy(req->u.connect.name, handle->name, nameSize);
 
       /* Wait for the server to make a pipe instance available. */
-      if (!QueueUserWorkItem(&pipe_connect_thread_proc,
-                             req,
-                             WT_EXECUTELONGFUNCTION)) {
+      if (!uv__queue_work(pipe_connect_thread_proc, req)) {
         uv__free(req->u.connect.name);
         req->u.connect.name = NULL;
         err = GetLastError();
@@ -1487,7 +1491,10 @@ static void uv__pipe_end_synchronous_io(volatile HANDLE* thread_ptr,
 }
 
 
-static DWORD WINAPI uv_pipe_zero_readfile_thread_proc(void* arg) {
+static void CALLBACK uv_pipe_zero_readfile_thread_proc(
+    PTP_CALLBACK_INSTANCE instance,
+    void* arg,
+    PTP_WORK work) {
   uv_read_t* req = (uv_read_t*) arg;
   uv_pipe_t* handle = (uv_pipe_t*) req->data;
   uv_loop_t* loop = handle->loop;
@@ -1496,6 +1503,9 @@ static DWORD WINAPI uv_pipe_zero_readfile_thread_proc(void* arg) {
   HANDLE thread;
   DWORD bytes;
   DWORD err;
+
+  (void) instance;
+  (void) work;
 
   assert(req->type == UV_READ);
   assert(handle->type == UV_NAMED_PIPE);
@@ -1515,12 +1525,14 @@ done:
   else
     SET_REQ_SUCCESS(req);
   POST_COMPLETION_FOR_REQ(loop, req);
-
-  return 0;
+  CloseThreadpoolWork(work);
 }
 
 
-static DWORD WINAPI uv_pipe_writefile_thread_proc(void* parameter) {
+static void CALLBACK uv_pipe_writefile_thread_proc(
+    PTP_CALLBACK_INSTANCE instance,
+    void* parameter,
+    PTP_WORK work) {
   int result;
   HANDLE thread;
   DWORD bytes;
@@ -1530,6 +1542,9 @@ static DWORD WINAPI uv_pipe_writefile_thread_proc(void* parameter) {
   uv_loop_t* loop = handle->loop;
   volatile HANDLE* thread_ptr = &handle->pipe.conn.writefile_thread_handle;
   CRITICAL_SECTION* lock = &handle->pipe.conn.thread_lock;
+
+  (void) instance;
+  (void) work;
 
   assert(req != NULL);
   assert(req->type == UV_WRITE);
@@ -1562,19 +1577,24 @@ done:
   SET_REQ_NWRITTEN(req, bytes);
 
   POST_COMPLETION_FOR_REQ(loop, req);
-  return 0;
+  CloseThreadpoolWork(work);
 }
 
 
-static void CALLBACK post_completion_read_wait(void* context, BOOLEAN timed_out) {
+static void CALLBACK post_completion_read_wait(PTP_CALLBACK_INSTANCE instance,
+                                               void* context,
+                                               PTP_WAIT wait,
+                                               TP_WAIT_RESULT wait_result) {
   uv_read_t* req;
   uv_tcp_t* handle;
 
+  (void) instance;
+  SetThreadpoolWait(wait, NULL, NULL);
   req = (uv_read_t*) context;
   assert(req != NULL);
   handle = (uv_tcp_t*)req->data;
   assert(handle != NULL);
-  assert(!timed_out);
+  assert(wait_result == WAIT_OBJECT_0);
 
   if (!PostQueuedCompletionStatus(handle->loop->iocp,
                                   req->u.io.overlapped.InternalHigh,
@@ -1585,15 +1605,20 @@ static void CALLBACK post_completion_read_wait(void* context, BOOLEAN timed_out)
 }
 
 
-static void CALLBACK post_completion_write_wait(void* context, BOOLEAN timed_out) {
+static void CALLBACK post_completion_write_wait(PTP_CALLBACK_INSTANCE instance,
+                                                void* context,
+                                                PTP_WAIT wait,
+                                                TP_WAIT_RESULT wait_result) {
   uv_write_t* req;
   uv_tcp_t* handle;
 
+  (void) instance;
+  SetThreadpoolWait(wait, NULL, NULL);
   req = (uv_write_t*) context;
   assert(req != NULL);
   handle = (uv_tcp_t*)req->handle;
   assert(handle != NULL);
-  assert(!timed_out);
+  assert(wait_result == WAIT_OBJECT_0);
 
   if (!PostQueuedCompletionStatus(handle->loop->iocp,
                                   req->u.io.overlapped.InternalHigh,
@@ -1618,9 +1643,7 @@ static void uv__pipe_queue_read(uv_loop_t* loop, uv_pipe_t* handle) {
   if (handle->flags & UV_HANDLE_NON_OVERLAPPED_PIPE) {
     assert(handle->pipe.conn.readfile_thread_handle == INVALID_HANDLE_VALUE);
     handle->pipe.conn.readfile_thread_handle = NULL; /* Reset cancellation. */
-    if (!QueueUserWorkItem(&uv_pipe_zero_readfile_thread_proc,
-                           req,
-                           WT_EXECUTELONGFUNCTION)) {
+    if (!uv__queue_work(uv_pipe_zero_readfile_thread_proc, req)) {
       goto error;
     }
   } else {
@@ -1643,9 +1666,10 @@ static void uv__pipe_queue_read(uv_loop_t* loop, uv_pipe_t* handle) {
       goto error;
     } else if (handle->flags & UV_HANDLE_EMULATE_IOCP) {
       assert(req->wait_handle == INVALID_HANDLE_VALUE);
-      if (!RegisterWaitForSingleObject(&req->wait_handle,
-          req->event_handle, post_completion_read_wait, (void*) req,
-          INFINITE, WT_EXECUTEINWAITTHREAD | WT_EXECUTEONLYONCE)) {
+      if (!uv__register_wait(&req->wait_handle,
+                             req->event_handle,
+                             post_completion_read_wait,
+                             req)) {
         goto error;
       }
     }
@@ -1715,10 +1739,8 @@ static void uv__queue_non_overlapped_write(uv_pipe_t* handle) {
     assert(handle->pipe.conn.writefile_thread_handle == INVALID_HANDLE_VALUE);
     handle->pipe.conn.non_overlapped_write_active = req;
     handle->pipe.conn.writefile_thread_handle = NULL; /* Reset cancellation. */
-    if (!QueueUserWorkItem(&uv_pipe_writefile_thread_proc,
-                           req,
-                           WT_EXECUTELONGFUNCTION)) {
-      uv_fatal_error(GetLastError(), "QueueUserWorkItem");
+    if (!uv__queue_work(uv_pipe_writefile_thread_proc, req)) {
+      uv_fatal_error(GetLastError(), "CreateThreadpoolWork");
     }
   }
 }
@@ -1911,9 +1933,10 @@ static int uv__pipe_write_data(uv_loop_t* loop,
     } else if (!UV_SUCCEEDED_WITH_IOCP(result)) {
       return GetLastError();
     } else if (handle->flags & UV_HANDLE_EMULATE_IOCP) {
-      if (!RegisterWaitForSingleObject(&req->wait_handle,
-          req->event_handle, post_completion_write_wait, (void*) req,
-          INFINITE, WT_EXECUTEINWAITTHREAD | WT_EXECUTEONLYONCE)) {
+      if (!uv__register_wait(&req->wait_handle,
+                             req->event_handle,
+                             post_completion_write_wait,
+                             req)) {
         return GetLastError();
       }
     }
@@ -2330,7 +2353,7 @@ void uv__process_pipe_read_req(uv_loop_t* loop,
   eof_timer_stop(handle);
 
   if (handle->read_req.wait_handle != INVALID_HANDLE_VALUE) {
-    UnregisterWait(handle->read_req.wait_handle);
+    uv__unregister_wait(handle->read_req.wait_handle);
     handle->read_req.wait_handle = INVALID_HANDLE_VALUE;
   }
 
@@ -2393,7 +2416,7 @@ void uv__process_pipe_write_req(uv_loop_t* loop, uv_pipe_t* handle,
   UNREGISTER_HANDLE_REQ(loop, handle);
 
   if (req->wait_handle != INVALID_HANDLE_VALUE) {
-    UnregisterWait(req->wait_handle);
+    uv__unregister_wait(req->wait_handle);
     req->wait_handle = INVALID_HANDLE_VALUE;
   }
   if (req->event_handle) {

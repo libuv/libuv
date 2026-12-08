@@ -129,9 +129,16 @@ static volatile LONG uv__tty_console_in_need_mode_reset = 0;
 static int uv__tty_console_height = -1;
 static int uv__tty_console_width = -1;
 static HANDLE uv__tty_console_resized = INVALID_HANDLE_VALUE;
+static HANDLE uv__tty_console_resize_stop = INVALID_HANDLE_VALUE;
 static uv_mutex_t uv__tty_console_resize_mutex;
+static BOOL uv__tty_console_resize_mutex_initialized;
+static BOOL uv__tty_output_lock_initialized;
+static HWINEVENTHOOK uv__tty_console_resize_hook;
 
-static DWORD WINAPI uv__tty_console_resize_message_loop_thread(void* param);
+static void CALLBACK uv__tty_console_resize_message_loop_thread(
+    PTP_CALLBACK_INSTANCE instance,
+    void* param,
+    PTP_WORK work);
 static void CALLBACK uv__tty_console_resize_event(HWINEVENTHOOK hWinEventHook,
                                                   DWORD event,
                                                   HWND hwnd,
@@ -139,7 +146,10 @@ static void CALLBACK uv__tty_console_resize_event(HWINEVENTHOOK hWinEventHook,
                                                   LONG idChild,
                                                   DWORD dwEventThread,
                                                   DWORD dwmsEventTime);
-static DWORD WINAPI uv__tty_console_resize_watcher_thread(void* param);
+static void CALLBACK uv__tty_console_resize_watcher_thread(
+    PTP_CALLBACK_INSTANCE instance,
+    void* param,
+    PTP_WORK work);
 static void uv__tty_console_signal_resize(void);
 
 /* We use a semaphore rather than a mutex or critical section because in some
@@ -169,6 +179,7 @@ void uv__console_init(void) {
 
   if (uv_sem_init(&uv_tty_output_lock, 1))
     abort();
+  uv__tty_output_lock_initialized = TRUE;
   uv__tty_console_handle_out = CreateFileW(L"CONOUT$",
                                            GENERIC_READ | GENERIC_WRITE,
                                            FILE_SHARE_WRITE,
@@ -179,13 +190,19 @@ void uv__console_init(void) {
   if (uv__tty_console_handle_out != INVALID_HANDLE_VALUE) {
     CONSOLE_SCREEN_BUFFER_INFO sb_info;
     uv_mutex_init(&uv__tty_console_resize_mutex);
+    uv__tty_console_resize_mutex_initialized = TRUE;
     if (GetConsoleScreenBufferInfo(uv__tty_console_handle_out, &sb_info)) {
       uv__tty_console_width = sb_info.dwSize.X;
       uv__tty_console_height = sb_info.srWindow.Bottom - sb_info.srWindow.Top + 1;
     }
-    QueueUserWorkItem(uv__tty_console_resize_message_loop_thread,
-                      NULL,
-                      WT_EXECUTELONGFUNCTION);
+    uv__tty_console_resize_stop = CreateEvent(NULL, TRUE, FALSE, NULL);
+    if (uv__tty_console_resize_stop == NULL)
+      uv__tty_console_resize_stop = INVALID_HANDLE_VALUE;
+    if (uv__tty_console_resize_stop != INVALID_HANDLE_VALUE &&
+        !uv__queue_work(uv__tty_console_resize_message_loop_thread, NULL)) {
+      CloseHandle(uv__tty_console_resize_stop);
+      uv__tty_console_resize_stop = INVALID_HANDLE_VALUE;
+    }
   }
   uv__tty_console_handle_in = CreateFileW(L"CONIN$",
                                           GENERIC_READ | GENERIC_WRITE,
@@ -198,6 +215,41 @@ void uv__console_init(void) {
     if (GetConsoleMode(uv__tty_console_handle_in, &dwMode)) {
       uv__tty_console_in_original_mode = dwMode;
     }
+  }
+}
+
+void uv__console_stop(void) {
+  if (uv__tty_console_resize_stop != INVALID_HANDLE_VALUE)
+    SetEvent(uv__tty_console_resize_stop);
+  if (uv__tty_console_resized != INVALID_HANDLE_VALUE)
+    SetEvent(uv__tty_console_resized);
+}
+
+
+void uv__console_cleanup(void) {
+  if (uv__tty_console_resized != INVALID_HANDLE_VALUE) {
+    CloseHandle(uv__tty_console_resized);
+    uv__tty_console_resized = INVALID_HANDLE_VALUE;
+  }
+  if (uv__tty_console_resize_stop != INVALID_HANDLE_VALUE) {
+    CloseHandle(uv__tty_console_resize_stop);
+    uv__tty_console_resize_stop = INVALID_HANDLE_VALUE;
+  }
+  if (uv__tty_console_handle_out != INVALID_HANDLE_VALUE) {
+    CloseHandle(uv__tty_console_handle_out);
+    uv__tty_console_handle_out = INVALID_HANDLE_VALUE;
+  }
+  if (uv__tty_console_handle_in != INVALID_HANDLE_VALUE) {
+    CloseHandle(uv__tty_console_handle_in);
+    uv__tty_console_handle_in = INVALID_HANDLE_VALUE;
+  }
+  if (uv__tty_console_resize_mutex_initialized) {
+    uv_mutex_destroy(&uv__tty_console_resize_mutex);
+    uv__tty_console_resize_mutex_initialized = FALSE;
+  }
+  if (uv__tty_output_lock_initialized) {
+    uv_sem_destroy(&uv_tty_output_lock);
+    uv__tty_output_lock_initialized = FALSE;
   }
 }
 
@@ -455,20 +507,23 @@ int uv_tty_get_winsize(uv_tty_t* tty, int* width, int* height) {
 }
 
 
-static void CALLBACK uv_tty_post_raw_read(void* data, BOOLEAN didTimeout) {
+static void CALLBACK uv_tty_post_raw_read(PTP_CALLBACK_INSTANCE instance,
+                                          void* data,
+                                          PTP_WAIT wait,
+                                          TP_WAIT_RESULT wait_result) {
   uv_loop_t* loop;
   uv_tty_t* handle;
   uv_req_t* req;
 
+  (void) instance;
   assert(data);
-  assert(!didTimeout);
+  assert(wait_result == WAIT_OBJECT_0);
 
   req = (uv_req_t*) data;
   handle = (uv_tty_t*) req->data;
   loop = handle->loop;
 
-  UnregisterWait(handle->tty.rd.read_raw_wait);
-  handle->tty.rd.read_raw_wait = NULL;
+  SetThreadpoolWait(wait, NULL, NULL);
 
   SET_REQ_SUCCESS(req);
   POST_COMPLETION_FOR_REQ(loop, req);
@@ -489,12 +544,10 @@ static void uv__tty_queue_read_raw(uv_loop_t* loop, uv_tty_t* handle) {
   req = &handle->read_req;
   memset(&req->u.io.overlapped, 0, sizeof(req->u.io.overlapped));
 
-  r = RegisterWaitForSingleObject(&handle->tty.rd.read_raw_wait,
-                                  handle->handle,
-                                  uv_tty_post_raw_read,
-                                  (void*) req,
-                                  INFINITE,
-                                  WT_EXECUTEINWAITTHREAD | WT_EXECUTEONLYONCE);
+  r = uv__register_wait(&handle->tty.rd.read_raw_wait,
+                       handle->handle,
+                       uv_tty_post_raw_read,
+                       req);
   if (!r) {
     handle->tty.rd.read_raw_wait = NULL;
     SET_REQ_ERROR(req, GetLastError());
@@ -506,7 +559,9 @@ static void uv__tty_queue_read_raw(uv_loop_t* loop, uv_tty_t* handle) {
 }
 
 
-static DWORD CALLBACK uv_tty_line_read_thread(void* data) {
+static void CALLBACK uv_tty_line_read_thread(PTP_CALLBACK_INSTANCE instance,
+                                             void* data,
+                                             PTP_WORK work) {
   uv_loop_t* loop;
   uv_tty_t* handle;
   uv_req_t* req;
@@ -518,6 +573,9 @@ static DWORD CALLBACK uv_tty_line_read_thread(void* data) {
   LONG status;
   COORD pos;
   BOOL read_console_success;
+
+  (void) instance;
+  (void) work;
 
   assert(data);
 
@@ -545,7 +603,8 @@ static DWORD CALLBACK uv_tty_line_read_thread(void* data) {
     InterlockedExchange(&uv__read_console_status, COMPLETED);
     req->u.io.overlapped.InternalHigh = 0;
     POST_COMPLETION_FOR_REQ(loop, req);
-    return 0;
+    CloseThreadpoolWork(work);
+    return;
   }
 
   read_console_success = ReadConsoleW(handle->handle,
@@ -598,7 +657,7 @@ static DWORD CALLBACK uv_tty_line_read_thread(void* data) {
     uv_sem_post(&uv_tty_output_lock);
   }
   POST_COMPLETION_FOR_REQ(loop, req);
-  return 0;
+  CloseThreadpoolWork(work);
 }
 
 
@@ -624,14 +683,11 @@ static void uv__tty_queue_read_line(uv_loop_t* loop, uv_tty_t* handle) {
   }
   assert(handle->tty.rd.read_line_buffer.base != NULL);
 
-  /* Reset flags  No locking is required since there cannot be a line read
-     in progress. We are also relying on the memory barrier provided by
-     QueueUserWorkItem*/
+  /* Reset flags. No locking is required since there cannot be a line read in
+     progress. Threadpool submission provides the required memory barrier. */
   uv__restore_screen_state = FALSE;
   uv__read_console_status = NOT_STARTED;
-  r = QueueUserWorkItem(uv_tty_line_read_thread,
-                        (void*) req,
-                        WT_EXECUTELONGFUNCTION);
+  r = uv__queue_work(uv_tty_line_read_thread, req);
   if (!r) {
     SET_REQ_ERROR(req, GetLastError());
     uv__insert_pending_req(loop, (uv_req_t*)req);
@@ -729,6 +785,10 @@ void uv_process_tty_read_raw_req(uv_loop_t* loop, uv_tty_t* handle,
   assert(handle->type == UV_TTY);
   assert(handle->flags & UV_HANDLE_TTY_READABLE);
   handle->flags &= ~UV_HANDLE_READ_PENDING;
+  if (handle->tty.rd.read_raw_wait != NULL) {
+    uv__unregister_wait_sync(handle->tty.rd.read_raw_wait);
+    handle->tty.rd.read_raw_wait = NULL;
+  }
 
   if (!(handle->flags & UV_HANDLE_READING) ||
       !(uv__is_raw_tty_mode(handle->tty.rd.mode.mode))) {
@@ -2327,8 +2387,8 @@ void uv__tty_endgame(uv_loop_t* loop, uv_tty_t* handle) {
   assert(handle->flags & UV_HANDLE_CLOSING);
   assert(handle->reqs_pending == 0);
 
-  /* The wait handle used for raw reading should be unregistered when the
-   * wait callback runs. */
+  /* The wait handle used for raw reading should be unregistered when its
+   * completion is processed. */
   assert(!(handle->flags & UV_HANDLE_TTY_READABLE) ||
          handle->tty.rd.read_raw_wait == NULL);
 
@@ -2372,13 +2432,19 @@ static void uv__determine_vterm_state(HANDLE handle) {
   uv__vterm_state = UV_TTY_SUPPORTED;
 }
 
-static DWORD WINAPI uv__tty_console_resize_message_loop_thread(void* param) {
+static void CALLBACK uv__tty_console_resize_message_loop_thread(
+    PTP_CALLBACK_INSTANCE instance,
+    void* param,
+    PTP_WORK work) {
   NTSTATUS status;
   ULONG_PTR conhost_pid;
   MSG msg;
+  DWORD result;
+  (void) instance;
+  (void) param;
 
   if (pSetWinEventHook == NULL || pNtQueryInformationProcess == NULL)
-    return 0;
+    goto done;
 
   status = pNtQueryInformationProcess(GetCurrentProcess(),
                                       ProcessConsoleHostProcess,
@@ -2390,34 +2456,55 @@ static DWORD WINAPI uv__tty_console_resize_message_loop_thread(void* param) {
     /* We couldn't retrieve our console host process, probably because this
      * is a 32-bit process running on 64-bit Windows. Fall back to receiving
      * console events from the input stream only. */
-    return 0;
+    goto done;
   }
 
   /* Ensure the PID is a multiple of 4, which is required by SetWinEventHook */
   conhost_pid &= ~(ULONG_PTR)0x3;
 
   uv__tty_console_resized = CreateEvent(NULL, TRUE, FALSE, NULL);
-  if (uv__tty_console_resized == NULL)
-    return 0;
-  if (QueueUserWorkItem(uv__tty_console_resize_watcher_thread,
-                        NULL,
-                        WT_EXECUTELONGFUNCTION) == 0)
-    return 0;
-
-  if (!pSetWinEventHook(EVENT_CONSOLE_LAYOUT,
-                        EVENT_CONSOLE_LAYOUT,
-                        NULL,
-                        uv__tty_console_resize_event,
-                        (DWORD)conhost_pid,
-                        0,
-                        WINEVENT_OUTOFCONTEXT))
-    return 0;
-
-  while (GetMessage(&msg, NULL, 0, 0)) {
-    TranslateMessage(&msg);
-    DispatchMessage(&msg);
+  if (uv__tty_console_resized == NULL) {
+    uv__tty_console_resized = INVALID_HANDLE_VALUE;
+    goto done;
   }
-  return 0;
+  if (!uv__queue_work(uv__tty_console_resize_watcher_thread, NULL))
+    goto done;
+
+  uv__tty_console_resize_hook = pSetWinEventHook(EVENT_CONSOLE_LAYOUT,
+                                                  EVENT_CONSOLE_LAYOUT,
+                                                  NULL,
+                                                  uv__tty_console_resize_event,
+                                                  (DWORD)conhost_pid,
+                                                  0,
+                                                  WINEVENT_OUTOFCONTEXT);
+  if (uv__tty_console_resize_hook == NULL)
+    goto done;
+
+  PeekMessage(&msg, NULL, 0, 0, PM_NOREMOVE);
+  for (;;) {
+    result = MsgWaitForMultipleObjects(1,
+                                       &uv__tty_console_resize_stop,
+                                       FALSE,
+                                       INFINITE,
+                                       QS_ALLINPUT);
+    if (result == WAIT_OBJECT_0)
+      break;
+    if (result != WAIT_OBJECT_0 + 1)
+      break;
+    while (PeekMessage(&msg, NULL, 0, 0, PM_REMOVE)) {
+      if (msg.message == WM_QUIT)
+        goto done;
+      TranslateMessage(&msg);
+      DispatchMessage(&msg);
+    }
+  }
+
+done:
+  if (uv__tty_console_resize_hook != NULL) {
+    UnhookWinEvent(uv__tty_console_resize_hook);
+    uv__tty_console_resize_hook = NULL;
+  }
+  CloseThreadpoolWork(work);
 }
 
 static void CALLBACK uv__tty_console_resize_event(HWINEVENTHOOK hWinEventHook,
@@ -2430,15 +2517,29 @@ static void CALLBACK uv__tty_console_resize_event(HWINEVENTHOOK hWinEventHook,
   SetEvent(uv__tty_console_resized);
 }
 
-static DWORD WINAPI uv__tty_console_resize_watcher_thread(void* param) {
+static void CALLBACK uv__tty_console_resize_watcher_thread(
+    PTP_CALLBACK_INSTANCE instance,
+    void* param,
+    PTP_WORK work) {
+  HANDLE events[2];
+  DWORD result;
+  (void) instance;
+  (void) param;
+
+  events[0] = uv__tty_console_resize_stop;
+  events[1] = uv__tty_console_resized;
   for (;;) {
-    /* Make sure to not overwhelm the system with resize events */
-    Sleep(33);
-    WaitForSingleObject(uv__tty_console_resized, INFINITE);
+    result = WaitForMultipleObjects(2, events, FALSE, INFINITE);
+    if (result == WAIT_OBJECT_0)
+      break;
+    if (result != WAIT_OBJECT_0 + 1)
+      break;
     ResetEvent(uv__tty_console_resized);
+    if (WaitForSingleObject(uv__tty_console_resize_stop, 33) == WAIT_OBJECT_0)
+      break;
     uv__tty_console_signal_resize();
   }
-  return 0;
+  CloseThreadpoolWork(work);
 }
 
 static void uv__tty_console_signal_resize(void) {
