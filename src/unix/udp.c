@@ -186,7 +186,7 @@ void uv__udp_io(uv_loop_t* loop, uv__io_t* w, unsigned int revents) {
    * gets POLLERR, e.g. after an ICMP port unreachable on a connected socket.
    * The error is then reported to the send callback instead.
    */
-  if ((revents & (POLLIN | POLLERR)) && handle->recv_cb != NULL)
+  if ((revents & POLLIN) && handle->recv_cb != NULL)
     uv__udp_recvmsg(handle, 0);
 
   /* Just Linux support for now. */
