@@ -677,14 +677,14 @@ API
 .. c:function:: uint64_t uv_get_available_memory(void)
 
     Gets the amount of memory available to the process (in bytes). Linux
-    accounts for cgroup memory limits. On macOS this estimate includes free,
+    accounts for cgroup memory limits. On Darwin this estimate includes free,
     inactive and purgeable pages. Other platforms currently report the same
     value as :c:func:`uv_get_free_memory`.
 
     .. versionadded:: 1.45.0
 
     .. versionchanged:: 1.52.0
-        The macOS estimate previously included only free pages.
+        The Darwin estimate previously included only free pages.
 
 .. c:function:: uint64_t uv_hrtime(void)
 
