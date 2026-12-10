@@ -182,13 +182,10 @@ void uv__wait_children(uv_loop_t* loop) {
     uv__queue_insert_tail(&pending, &process->queue);
   }
 
-  h = &pending;
-  q = uv__queue_head(h);
-  while (q != h) {
+  while (!uv__queue_empty(&pending)) {
+    q = uv__queue_head(&pending);
+    uv__queue_remove(q);
     process = uv__queue_data(q, uv_process_t, queue);
-    q = uv__queue_next(q);
-
-    uv__queue_remove(&process->queue);
     uv__handle_stop(process);
 
     if (process->exit_cb == NULL)
