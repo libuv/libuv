@@ -24,7 +24,21 @@
 #include <string.h>
 #include <stdint.h>
 
-#if !defined(_WIN32)
+#if defined(UV_FREERTOS)
+/* No libc networking functions. Byte order agnostic, no <endian.h> needed. */
+static uint16_t uv__htons(uint16_t x) {
+  unsigned char b[2] = { (unsigned char) (x >> 8), (unsigned char) x };
+  uint16_t r;
+  memcpy(&r, b, sizeof(r));
+  return r;
+}
+# define htons(x) uv__htons(x)
+/* Only used with sizeof. Same layout as the address members of
+ * uv_sockaddr_in_t and uv_sockaddr_in6_t.
+ */
+struct in_addr { uint32_t s_addr; };
+struct in6_addr { unsigned char s6_addr[16]; };
+#elif !defined(_WIN32)
 # include <net/if.h> /* if_nametoindex */
 #endif
 
@@ -344,7 +358,7 @@ int uv_ip6_addr(const char* ip, int port, uv_sockaddr_in6_t* addr) {
 
     zone_index++; /* skip '%' */
     /* NOTE: unknown interface (id=0) is silently ignored */
-#ifdef _WIN32
+#if defined(_WIN32) || defined(UV_FREERTOS)
     addr->sin6_scope_id = atoi(zone_index);
 #else
     addr->sin6_scope_id = if_nametoindex(zone_index);

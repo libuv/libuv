@@ -27,6 +27,11 @@
 #include "task.h"
 #include "uv.h"
 
+#ifdef TEST_UDP
+#include "FreeRTOS_IP.h"
+#include "FreeRTOS_Routing.h"
+#endif
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,6 +41,7 @@
  * newlib-nano's printf can't format 64-bit integers. That's lossless for error
  * codes and counters.
  */
+#undef ARRAY_SIZE  /* FreeRTOS_IP_Private.h has a signed one. */
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 
 #define FAIL(...)                                                             \
@@ -362,12 +368,167 @@ static void test_unsupported(void) {
   uv_loop_t loop;
   uv_tcp_t tcp;
   uv_fs_t req;
+#ifndef TEST_UDP
+  uv_udp_t udp;
+#endif
 
   ASSERT_OK(uv_loop_init(&loop));
   ASSERT_EQ(uv_tcp_init(&loop, &tcp), UV_ENOTSUP);
   ASSERT_EQ(uv_fs_stat(&loop, &req, "/", NULL), UV_ENOTSUP);
+#ifndef TEST_UDP
+  ASSERT_EQ(uv_udp_init(&loop, &udp), UV_ENOTSUP);
+#endif
   ASSERT_OK(uv_loop_close(&loop));
 }
+
+#ifdef TEST_UDP
+/* FreeRTOS-Plus-TCP calls this to pick ephemeral ports, among other things.
+ * Good enough for a test, not for anything that needs unpredictable numbers.
+ */
+BaseType_t xApplicationGetRandomNumber(uint32_t* number) {
+  static uint32_t state;
+  uint32_t x;
+
+  x = state;
+  if (x == 0)
+    x = 2463534242u ^ (uint32_t) xTaskGetTickCount();
+  x ^= x << 13;
+  x ^= x >> 17;
+  x ^= x << 5;
+  state = x;
+  *number = x;
+  return pdTRUE;
+}
+
+/* Not declared in any header. */
+NetworkInterface_t* pxLoopback_FillInterfaceDescriptor(
+    BaseType_t index, NetworkInterface_t* interface);
+
+/* Must run before the scheduler starts. The IP task brings the interface up
+ * asynchronously, test_udp() waits for that.
+ */
+static void network_init(void) {
+  static const uint8_t ip[4] = {127, 0, 0, 1};
+  static const uint8_t netmask[4] = {255, 0, 0, 0};
+  static const uint8_t gateway[4] = {0, 0, 0, 0};
+  static const uint8_t dns[4] = {0, 0, 0, 0};
+  static const uint8_t mac[6] = {0x02, 0x00, 0x00, 0x00, 0x00, 0x01};
+  static NetworkInterface_t interface;
+  static NetworkEndPoint_t endpoint;
+
+  pxLoopback_FillInterfaceDescriptor(0, &interface);
+  FreeRTOS_FillEndPoint(&interface, &endpoint, ip, netmask, gateway, dns, mac);
+  if (FreeRTOS_IPInit_Multi() != pdPASS) {
+    printf("FreeRTOS_IPInit_Multi failed\n");
+    finish(1);
+  }
+}
+
+#define NUM_DATAGRAMS 42
+
+struct udp_ctx {
+  uv_udp_t server;
+  uv_udp_t client;
+  uv_udp_send_t reqs[NUM_DATAGRAMS];
+  char payloads[NUM_DATAGRAMS][16];
+  char recvbuf[64];
+  int nsent;
+  int nrecv;
+};
+
+static void udp_alloc_cb(uv_handle_t* handle,
+                         size_t suggested_size,
+                         uv_buf_t* buf) {
+  struct udp_ctx* ctx;
+
+  ctx = handle->data;
+  *buf = uv_buf_init(ctx->recvbuf, sizeof(ctx->recvbuf));
+}
+
+static void udp_recv_cb(uv_udp_t* handle,
+                        ssize_t nread,
+                        const uv_buf_t* buf,
+                        const uv_sockaddr_t* addr,
+                        unsigned flags) {
+  struct udp_ctx* ctx;
+  char expected[16];
+  char name[64];
+
+  ctx = handle->data;
+  if (nread < 0)
+    FAIL("udp_recv_cb: %s", uv_strerror(nread));
+  if (addr == NULL)
+    return;  /* Nothing to read. */
+  ASSERT_EQ(flags & UV_UDP_PARTIAL, 0);
+  ASSERT_OK(uv_ip_name(addr, name, sizeof(name)));
+  ASSERT_OK(strcmp(name, "127.0.0.1"));
+  /* Loopback doesn't reorder, check that too. */
+  snprintf(expected, sizeof(expected), "datagram %d", ctx->nrecv);
+  ASSERT_EQ(nread, strlen(expected));
+  ASSERT_OK(memcmp(buf->base, expected, nread));
+  if (++ctx->nrecv == NUM_DATAGRAMS) {
+    uv_close((uv_handle_t*) &ctx->server, close_cb);
+    uv_close((uv_handle_t*) &ctx->client, close_cb);
+  }
+}
+
+static void udp_send_cb(uv_udp_send_t* req, int status) {
+  struct udp_ctx* ctx;
+
+  ctx = req->handle->data;
+  ASSERT_OK(status);
+  ctx->nsent++;
+}
+
+static void test_udp(void) {
+  static struct udp_ctx ctx;  /* Big-ish, keep it off the stack. */
+  uv_sockaddr_in_t addr;
+  uv_loop_t loop;
+  uv_buf_t buf;
+  int namelen;
+  int port;
+  int i;
+
+  /* The IP task brings up the loopback interface asynchronously. */
+  while (!FreeRTOS_IsNetworkUp())
+    vTaskDelay(pdMS_TO_TICKS(10));
+
+  close_count = 0;
+  ASSERT_OK(uv_loop_init(&loop));
+
+  /* Bind to a random port... */
+  ASSERT_OK(uv_udp_init(&loop, &ctx.server));
+  ctx.server.data = &ctx;
+  ASSERT_OK(uv_ip4_addr("0.0.0.0", 0, &addr));
+  ASSERT_OK(uv_udp_bind(&ctx.server, (const uv_sockaddr_t*) &addr, 0));
+  namelen = sizeof(addr);
+  ASSERT_OK(uv_udp_getsockname(&ctx.server, (uv_sockaddr_t*) &addr, &namelen));
+  port = FreeRTOS_ntohs(addr.sin_port);
+  ASSERT_GT(port, 0);
+  ASSERT_OK(uv_udp_recv_start(&ctx.server, udp_alloc_cb, udp_recv_cb));
+
+  /* ...then send it datagrams from another socket. */
+  ASSERT_OK(uv_udp_init(&loop, &ctx.client));
+  ctx.client.data = &ctx;
+  ASSERT_OK(uv_ip4_addr("127.0.0.1", port, &addr));
+  for (i = 0; i < NUM_DATAGRAMS; i++) {
+    snprintf(ctx.payloads[i], sizeof(ctx.payloads[i]), "datagram %d", i);
+    buf = uv_buf_init(ctx.payloads[i], strlen(ctx.payloads[i]));
+    ASSERT_OK(uv_udp_send(&ctx.reqs[i],
+                          &ctx.client,
+                          &buf,
+                          1,
+                          (const uv_sockaddr_t*) &addr,
+                          udp_send_cb));
+  }
+
+  ASSERT_OK(uv_run(&loop, UV_RUN_DEFAULT));
+  ASSERT_EQ(ctx.nsent, NUM_DATAGRAMS);
+  ASSERT_EQ(ctx.nrecv, NUM_DATAGRAMS);
+  ASSERT_EQ(close_count, 2);
+  ASSERT_OK(uv_loop_close(&loop));
+}
+#endif  /* TEST_UDP */
 
 static void main_task(void* arg) {
   ASSERT_OK(uv_replace_allocator(malloc_func,
@@ -381,11 +542,17 @@ static void main_task(void* arg) {
   test_unsupported();
   test_loop_watchers();
   test_timer_and_async();
+#ifdef TEST_UDP
+  test_udp();
+#endif
   printf("ok\n");
   finish(0);
 }
 
 int main(int argc, char** argv) {
+#ifdef TEST_UDP
+  network_init();
+#endif
   xTaskCreate(main_task, "uv", TASK_STACK_DEPTH, NULL, 3, NULL);
   vTaskStartScheduler();
   printf("vTaskStartScheduler returned\n");
