@@ -86,6 +86,11 @@ HELPER_DECLARE    (pipe_pump_server)
 HELPER_DECLARE    (tcp4_echo_server)
 HELPER_DECLARE    (pipe_echo_server)
 
+BENCHMARK_DECLARE (inet_ntop4)
+BENCHMARK_DECLARE (inet_ntop6)
+BENCHMARK_DECLARE (inet_pton4)
+BENCHMARK_DECLARE (inet_pton6)
+
 TASK_LIST_START
   BENCHMARK_ENTRY  (sizes)
   BENCHMARK_ENTRY  (loop_count)
@@ -170,4 +175,9 @@ TASK_LIST_START
   BENCHMARK_ENTRY  (thread_create)
   BENCHMARK_ENTRY  (million_async)
   BENCHMARK_ENTRY  (million_timers)
+
+  BENCHMARK_ENTRY  (inet_ntop4)
+  BENCHMARK_ENTRY  (inet_ntop6)
+  BENCHMARK_ENTRY  (inet_pton4)
+  BENCHMARK_ENTRY  (inet_pton6)
 TASK_LIST_END

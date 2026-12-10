@@ -544,6 +544,7 @@ if(LIBUV_BUILD_TESTS)
     test/benchmark-async.c
     test/benchmark-fs-stat.c
     test/benchmark-getaddrinfo.c
+    test/benchmark-inet.c
     test/benchmark-loop-count.c
     test/benchmark-queue-work.c
     test/benchmark-million-async.c

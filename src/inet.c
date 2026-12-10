@@ -16,10 +16,15 @@
  * OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
  */
 
+/* Partially derived from Ada:
+ * https://github.com/ada-url/ada/blob/v4.1.1/include/ada/checkers-inl.h
+ * https://github.com/ada-url/ada/blob/v4.1.1/include/ada/url_ip-inl.h
+ * https://github.com/ada-url/ada/blob/v4.1.1/src/serializers.cpp
+ */
+
 #include "uv.h"
 #include "uv-common.h"
 
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
@@ -37,10 +42,10 @@
 #define UV__INET6_ADDRSTRLEN        65
 
 
-static int inet_ntop4(const unsigned char *src, char *dst, size_t size);
-static int inet_ntop6(const unsigned char *src, char *dst, size_t size);
-static int inet_pton4(const char *src, unsigned char *dst);
-static int inet_pton6(const char *src, unsigned char *dst);
+static int inet_ntop4(const uint8_t *src, char *dst, size_t size);
+static int inet_ntop6(const uint8_t *src, char *dst, size_t size);
+static int inet_pton4(const char *src, void *dst);
+static int inet_pton6(const char *src, void *dst);
 
 
 int uv_inet_ntop(int af, const void* src, char* dst, size_t size) {
@@ -56,100 +61,117 @@ int uv_inet_ntop(int af, const void* src, char* dst, size_t size) {
 }
 
 
-static int inet_ntop4(const unsigned char *src, char *dst, size_t size) {
-  static const char fmt[] = "%u.%u.%u.%u";
-  char tmp[UV__INET_ADDRSTRLEN];
-  int l;
-
-  l = snprintf(tmp, sizeof(tmp), fmt, src[0], src[1], src[2], src[3]);
-  if (l <= 0 || (size_t) l >= size) {
-    return UV_ENOSPC;
+static inline char *write_octet(char *p, uint8_t v) {
+  static const char pairs[] =
+      "000102030405060708091011121314151617181920212223242526272829303132333435"
+      "363738394041424344454647484950515253545556575859606162636465666768697071"
+      "72737475767778798081828384858687888990919293949596979899";
+  if (v < 10) {
+    *p++ = '0' + v;
+  } else if (v < 100) {
+    memcpy(p, &pairs[v * 2], 2);
+    p += 2;
+  } else {
+    *p++ = '0' + v / 100;
+    memcpy(p, &pairs[v % 100 * 2], 2);
+    p += 2;
   }
-  uv__strscpy(dst, tmp, size);
+  return p;
+}
+
+
+static int inet_ntop4(const uint8_t *src, char *dst, size_t size) {
+  char tmp[UV__INET_ADDRSTRLEN], *p = tmp;
+  p = write_octet(p, src[0]);
+  *p++ = '.';
+  p = write_octet(p, src[1]);
+  *p++ = '.';
+  p = write_octet(p, src[2]);
+  *p++ = '.';
+  p = write_octet(p, src[3]);
+  *p++ = '\0';
+  if ((size_t)(p - tmp) > size)
+    return UV_ENOSPC;
+  memcpy(dst, tmp, p - tmp);
   return 0;
 }
 
 
-static int inet_ntop6(const unsigned char *src, char *dst, size_t size) {
-  /*
-   * Note that int32_t and int16_t need only be "at least" large enough
-   * to contain a value of the specified size.  On some systems, like
-   * Crays, there is no such thing as an integer variable with 16 bits.
-   * Keep this in mind if you think this function should have been coded
-   * to use pointer overlays.  All the world's not a VAX.
-   */
-  char tmp[UV__INET6_ADDRSTRLEN], *tp;
-  struct { int base, len; } best, cur;
-  unsigned int words[sizeof(struct in6_addr) / sizeof(uint16_t)];
-  int i;
+static inline char *write_piece(char *p, uint16_t v) {
+  static const char hex[] = "0123456789abcdef";
+  if (v >= 0x1000) {
+    *p++ = hex[(v >> 12) & 0xF];
+    *p++ = hex[(v >> 8) & 0xF];
+    *p++ = hex[(v >> 4) & 0xF];
+    *p++ = hex[v & 0xF];
+  } else if (v >= 0x100) {
+    *p++ = hex[(v >> 8) & 0xF];
+    *p++ = hex[(v >> 4) & 0xF];
+    *p++ = hex[v & 0xF];
+  } else if (v >= 0x10) {
+    *p++ = hex[(v >> 4) & 0xF];
+    *p++ = hex[v & 0xF];
+  } else {
+    *p++ = hex[v & 0xF];
+  }
+  return p;
+}
 
-  /*
-   * Preprocess:
-   *  Copy the input (bytewise) array into a wordwise array.
-   *  Find the longest run of 0x00's in src[] for :: shorthanding.
-   */
-  memset(words, '\0', sizeof(words));
-  for (i = 0; i < (int) sizeof(struct in6_addr); i++)
-    words[i / 2] |= (src[i] << ((1 - (i % 2)) << 3));
-  best.base = -1;
-  best.len = 0;
-  cur.base = -1;
-  cur.len = 0;
-  for (i = 0; i < (int) ARRAY_SIZE(words); i++) {
-    if (words[i] == 0) {
-      if (cur.base == -1)
-        cur.base = i, cur.len = 1;
-      else
-        cur.len++;
-    } else {
-      if (cur.base != -1) {
-        if (best.base == -1 || cur.len > best.len)
-          best = cur;
-        cur.base = -1;
+
+static int inet_ntop6(const uint8_t *src, char *dst, size_t size) {
+  uint16_t pieces[8];
+  char tmp[40], *p = tmp;
+  int zs = -1, zl = 0;
+
+  /* Find the start (zs) and length (zl) of the longest run of zeroes */
+  for (int i = 0, z = 0; i < 8; ++i) {
+    uint16_t v;
+    memcpy(&v, &src[i * 2], 2);
+    if (v == 0) {
+      if (++z > zl) {
+        zs = i - z + 1;
+        zl = z;
       }
+    } else {
+      z = 0;
     }
+    pieces[i] = ntohs(v);
   }
-  if (cur.base != -1) {
-    if (best.base == -1 || cur.len > best.len)
-      best = cur;
-  }
-  if (best.base != -1 && best.len < 2)
-    best.base = -1;
 
-  /*
-   * Format the result.
-   */
-  tp = tmp;
-  for (i = 0; i < (int) ARRAY_SIZE(words); i++) {
-    /* Are we inside the best run of 0x00's? */
-    if (best.base != -1 && i >= best.base &&
-        i < (best.base + best.len)) {
-      if (i == best.base)
-        *tp++ = ':';
-      continue;
+  if (zs == 0 && ((zl == 5 && pieces[5] == 0xFFFF) || zl == 6)) {
+    /* IPv4-compatible or IPv4-mapped IPv6 address */
+    memcpy(p, "::ffff:", 8);
+    p += zl == 5 ? 7 : 2;
+    inet_ntop4(&src[12], p, UV__INET_ADDRSTRLEN);
+    p += strlen(p) + 1;
+  } else if (zl < 2) {
+    /* Address without "::" */
+    p = write_piece(p, pieces[0]);
+    for (int i = 1; i < 8; ++i) {
+      *p++ = ':';
+      p = write_piece(p, pieces[i]);
     }
-    /* Are we following an initial run of 0x00s or any real hex? */
-    if (i != 0)
-      *tp++ = ':';
-    /* Is this address an encapsulated IPv4? */
-    if (i == 6 && best.base == 0 && (best.len == 6 ||
-        (best.len == 7 && words[7] != 0x0001) ||
-        (best.len == 5 && words[5] == 0xffff))) {
-      int err = inet_ntop4(src+12, tp, sizeof(tmp) - (tp - tmp));
-      if (err)
-        return err;
-      tp += strlen(tp);
-      break;
+    *p++ = '\0';
+  } else {
+    /* Address with "::" */
+    if (zs == 0)
+      *p++ = ':';
+    for (int i = 0; i < zs; ++i) {
+      p = write_piece(p, pieces[i]);
+      *p++ = ':';
     }
-    tp += snprintf(tp, sizeof(tmp) - (tp - tmp), "%x", words[i]);
+    for (int i = zs + zl; i < 8; ++i) {
+      *p++ = ':';
+      p = write_piece(p, pieces[i]);
+    }
+    if (zs + zl == 8)
+      *p++ = ':';
+    *p++ = '\0';
   }
-  /* Was it a trailing run of 0x00's? */
-  if (best.base != -1 && (best.base + best.len) == ARRAY_SIZE(words))
-    *tp++ = ':';
-  *tp++ = '\0';
-  if ((size_t) (tp - tmp) > size)
+
+  if ((size_t)(p - tmp) > size)
     return UV_ENOSPC;
-  uv__strscpy(dst, tmp, size);
+  memcpy(dst, tmp, p - tmp);
   return 0;
 }
 
@@ -183,128 +205,121 @@ int uv_inet_pton(int af, const char* src, void* dst) {
 }
 
 
-static int inet_pton4(const char *src, unsigned char *dst) {
-  static const char digits[] = "0123456789";
-  int saw_digit, octets, ch;
-  unsigned char tmp[sizeof(struct in_addr)], *tp;
-
-  saw_digit = 0;
-  octets = 0;
-  *(tp = tmp) = 0;
-  while ((ch = *src++) != '\0') {
-    const char *pch;
-
-    if ((pch = strchr(digits, ch)) != NULL) {
-      unsigned int nw = *tp * 10 + (pch - digits);
-
-      if (saw_digit && *tp == 0)
-        return UV_EINVAL;
-      if (nw > 255)
-        return UV_EINVAL;
-      *tp = nw;
-      if (!saw_digit) {
-        if (++octets > 4)
+static int inet_pton4(const char *src, void *dst) {
+  uint8_t tmp[4], *p = tmp;
+  char c;
+  for (int i = 0; i < 4; ++i) {
+    int v;
+    c = *src++;
+    if (c >= '0' && c <= '9') {
+      v = c - '0';
+      c = *src++;
+      if (c >= '0' && c <= '9') {
+        if (v == 0)
           return UV_EINVAL;
-        saw_digit = 1;
+        v = 10 * v + c - '0';
+        c = *src++;
+        if (c >= '0' && c <= '9') {
+          v = 10 * v + c - '0';
+          if (v > 255)
+            return UV_EINVAL;
+          c = *src++;
+        }
       }
-    } else if (ch == '.' && saw_digit) {
-      if (octets == 4)
-        return UV_EINVAL;
-      *++tp = 0;
-      saw_digit = 0;
-    } else
+    } else {
       return UV_EINVAL;
+    }
+    if (i < 3 && c != '.')
+      return UV_EINVAL;
+    *p++ = v;
   }
-  if (octets < 4)
+  if (c != '\0')
     return UV_EINVAL;
-  memcpy(dst, tmp, sizeof(struct in_addr));
+  memcpy(dst, tmp, 4);
   return 0;
 }
 
 
-static int inet_pton6(const char *src, unsigned char *dst) {
-  static const char xdigits_l[] = "0123456789abcdef",
-                    xdigits_u[] = "0123456789ABCDEF";
-  unsigned char tmp[sizeof(struct in6_addr)], *tp, *endp, *colonp;
-  const char *xdigits, *curtok;
-  int ch, seen_xdigits;
-  unsigned int val;
+static int inet_pton6(const char *src, void *dst) {
+  /* Case-insensitive ASCII code to hex digit lookup table */
+  static const signed char hex[] = {
+      -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+      -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+      -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, 0, 1, 2, 3, 4, 5, 6, 7,
+      8, 9, -1, -1, -1, -1, -1, -1, -1, 10, 11, 12, 13, 14, 15, -1, -1, -1, -1,
+      -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+      -1, -1, -1, -1, 10, 11, 12, 13, 14, 15, -1, -1, -1, -1, -1, -1, -1, -1,
+      -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+      -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+      -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+      -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+      -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+      -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+      -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+      -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1
+  };
+  uint16_t tmp[8], *p = tmp, *pend = tmp + 8, *pzero = NULL;
 
-  memset((tp = tmp), '\0', sizeof(tmp));
-  endp = tp + sizeof(tmp);
-  colonp = NULL;
-  /* Leading :: requires some special handling. */
-  if (*src == ':')
-    if (*++src != ':')
-      return UV_EINVAL;
-  curtok = src;
-  seen_xdigits = 0;
-  val = 0;
-  while ((ch = *src++) != '\0') {
-    const char *pch;
+  /* Stray leading ':' is invalid but "::" is not */
+  if (src[0] == ':' && src[1] != ':')
+    return UV_EINVAL;
 
-    if ((pch = strchr((xdigits = xdigits_l), ch)) == NULL)
-      pch = strchr((xdigits = xdigits_u), ch);
-    if (pch != NULL) {
-      val <<= 4;
-      val |= (pch - xdigits);
-      if (++seen_xdigits > 4)
-        return UV_EINVAL;
-      continue;
-    }
-    if (ch == ':') {
-      curtok = src;
-      if (!seen_xdigits) {
-        if (colonp)
+  for (;;) {
+    const char *start = src;
+    unsigned char c = *src++;
+    if (hex[c] >= 0) {
+      int v = hex[c];
+      c = *src++;
+      if (hex[c] >= 0) {
+        v = (v << 4) | hex[c];
+        c = *src++;
+        if (hex[c] >= 0) {
+          v = (v << 4) | hex[c];
+          c = *src++;
+          if (hex[c] >= 0) {
+            v = (v << 4) | hex[c];
+            c = *src++;
+          }
+        }
+      }
+      if (c == '.') {  /* Embedded IPv4 address */
+        if (pend - p < 2 || inet_pton4(start, p))
           return UV_EINVAL;
-        colonp = tp;
-        continue;
-      } else if (*src == '\0') {
-        return UV_EINVAL;
+        p += 2;
+        break;  /* inet_pton4() succeeded so it's the end of src */
       }
-      if (tp + sizeof(uint16_t) > endp)
+      *p++ = htons(v);
+    }
+    if (c == ':') {
+      if (*src == ':') {
+        if (p == pend || pzero)
+          return UV_EINVAL;
+        *p++ = 0;  /* "::" takes one hex piece */
+        pzero = p;
+        ++src;
+        if (*src == '\0')
+          break;
+      }
+      if (p == pend || hex[(unsigned char)*src] < 0)
         return UV_EINVAL;
-      *tp++ = (unsigned char) (val >> 8) & 0xff;
-      *tp++ = (unsigned char) val & 0xff;
-      seen_xdigits = 0;
-      val = 0;
       continue;
     }
-    if (ch == '.' && ((tp + sizeof(struct in_addr)) <= endp)) {
-      int err = inet_pton4(curtok, tp);
-      if (err == 0) {
-        tp += sizeof(struct in_addr);
-        seen_xdigits = 0;
-        break;  /*%< '\\0' was seen by inet_pton4(). */
-      }
-    }
+    if (c == '\0')
+      break;
     return UV_EINVAL;
   }
-  if (seen_xdigits) {
-    if (tp + sizeof(uint16_t) > endp)
-      return UV_EINVAL;
-    *tp++ = (unsigned char) (val >> 8) & 0xff;
-    *tp++ = (unsigned char) val & 0xff;
-  }
-  if (colonp != NULL) {
-    /*
-     * Since some memmove()'s erroneously fail to handle
-     * overlapping regions, we'll do the shift by hand.
-     */
-    const int n = tp - colonp;
-    int i;
 
-    if (tp == endp)
-      return UV_EINVAL;
-    for (i = 1; i <= n; i++) {
-      endp[- i] = colonp[n - i];
-      colonp[n - i] = 0;
-    }
-    tp = endp;
-  }
-  if (tp != endp)
+  if (pzero) {
+    /* Expand compressed zeroes */
+    size_t hole = pend - p;
+    while (--p >= pzero)
+      *(p + hole) = *p;
+    memset(pzero, 0, hole * 2);
+  } else if (p < pend) {
     return UV_EINVAL;
-  memcpy(dst, tmp, sizeof(tmp));
+  }
+
+  memcpy(dst, tmp, 16);
   return 0;
 }
 
