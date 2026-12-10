@@ -810,7 +810,11 @@ error:
   if (child_fds != child_fds_storage)
     uv__free(child_fds);
   (void) posix_spawn_file_actions_destroy(actions);
-  return err;
+  /* Apple's userland posix_spawn_file_actions_add* functions reject valid
+   * file descriptors >= OPEN_MAX (10240) before reaching the kernel, even
+   * when RLIMIT_NOFILE is raised higher. Fall back to fork()/exec() when a
+   * file action returns EBADF. */
+  return err == EBADF ? ENOSYS : err;
 }
 
 char* uv__spawn_find_path_in_env(char** env) {
