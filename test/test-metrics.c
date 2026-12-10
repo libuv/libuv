@@ -24,6 +24,7 @@
 #include <string.h> /* memset */
 
 #define UV_NS_TO_MS 1000000
+#define TIMER_SPIN_TIME (600 * UV_NS_TO_MS)
 
 typedef struct {
   uv_fs_t open_req;
@@ -42,8 +43,8 @@ static void timer_spin_cb(uv_timer_t* handle) {
 
   (*(int*) handle->data)++;
   t = uv_hrtime();
-  /* Spin for 500 ms to spin loop time out of the delta check. */
-  while (uv_hrtime() - t < 600 * UV_NS_TO_MS) { }
+  /* Spend time in the callback that must not count as idle. */
+  while (uv_hrtime() - t < TIMER_SPIN_TIME) { }
 }
 
 
@@ -53,6 +54,8 @@ TEST_IMPL(metrics_idle_time) {
 #endif
   const uint64_t timeout = 1000;
   uv_timer_t timer;
+  uint64_t start;
+  uint64_t elapsed;
   uint64_t idle_time;
   int cntr;
 
@@ -63,14 +66,19 @@ TEST_IMPL(metrics_idle_time) {
   ASSERT_OK(uv_timer_init(uv_default_loop(), &timer));
   ASSERT_OK(uv_timer_start(&timer, timer_spin_cb, timeout, 0));
 
+  start = uv_hrtime();
   ASSERT_OK(uv_run(uv_default_loop(), UV_RUN_DEFAULT));
+  elapsed = uv_hrtime() - start;
   ASSERT_GT(cntr, 0);
 
   idle_time = uv_metrics_idle_time(uv_default_loop());
 
-  /* Permissive check that the idle time matches within the timeout ±500 ms. */
-  ASSERT_LE(idle_time, (timeout + 500) * UV_NS_TO_MS);
-  ASSERT_GE(idle_time, (timeout - 500) * UV_NS_TO_MS);
+  /* Polling can take longer than the timer delay when the process is
+   * descheduled. Use the measured run time and exclude the callback's spin.
+   */
+  ASSERT_UINT64_GE(elapsed, TIMER_SPIN_TIME);
+  ASSERT_UINT64_LE(idle_time, elapsed - TIMER_SPIN_TIME);
+  ASSERT_UINT64_GE(idle_time, (timeout - 500) * UV_NS_TO_MS);
 
   MAKE_VALGRIND_HAPPY(uv_default_loop());
   return 0;
