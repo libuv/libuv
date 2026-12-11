@@ -428,6 +428,8 @@ static int uv__tcp_try_bind(uv_tcp_t* handle,
     } else {
       return err;
     }
+  } else {
+    handle->delayed_error = 0;
   }
 
   handle->flags |= UV_HANDLE_BOUND;
