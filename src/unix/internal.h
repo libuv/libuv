@@ -458,6 +458,22 @@ int uv___stream_fd(const uv_stream_t* handle);
 #define uv__stream_fd(handle) ((handle)->io_watcher.fd)
 #endif /* defined(__APPLE__) */
 
+/* kqueue platforms: use kevent64() on 64-bit Apple, which accepts
+ * KEVENT_FLAG_IMMEDIATE so that a zero-timeout poll returns without
+ * blocking. Elsewhere fall back to kevent(), where the flags argument
+ * is dropped. */
+#if defined(__APPLE__) && defined(__LP64__)
+#define UV__SET_EVENT(a, b, c, d, e) EV_SET64(a, b, c, d, e, 0, 0, 0, 0)
+#define UV__KEVENT(a, b, c, d, e, f, g) kevent64(a, b, c, d, e, f, g)
+#define UV__KEVENT_S struct kevent64_s
+#define UV__KEVENT_FLAG_IMMEDIATE KEVENT_FLAG_IMMEDIATE
+#else
+#define UV__SET_EVENT(a, b, c, d, e) EV_SET(a, b, c, d, e, 0, 0)
+#define UV__KEVENT(a, b, c, d, e, f, g) kevent(a, b, c, d, e, g)
+#define UV__KEVENT_S struct kevent
+#define UV__KEVENT_FLAG_IMMEDIATE 0
+#endif
+
 int uv__make_pipe(int fds[2], int flags);
 
 #if defined(__APPLE__)
