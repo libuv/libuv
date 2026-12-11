@@ -2446,22 +2446,348 @@ static void fs__ftruncate(uv_fs_t* req) {
 }
 
 
+typedef struct {
+  HANDLE file_handle;
+  LARGE_INTEGER source_offset;
+  LARGE_INTEGER target_offset;
+  LARGE_INTEGER byte_count;
+} uv__duplicate_extents_data;
+
+
+/* The clone ioctl copies data extents, not streams or extended attributes. */
+static DWORD fs__copyfile_clone_metadata(HANDLE file, FILE_BASIC_INFO* basic) {
+  FILE_STREAM_INFO streams[2];
+  FILE_EA_INFORMATION ea;
+  IO_STATUS_BLOCK iosb;
+  NTSTATUS status;
+  DWORD error;
+
+  if (!GetFileInformationByHandleEx(file, FileBasicInfo, basic, sizeof *basic))
+    return GetLastError();
+
+  if (basic->FileAttributes & (FILE_ATTRIBUTE_DIRECTORY |
+                               FILE_ATTRIBUTE_REPARSE_POINT |
+                               FILE_ATTRIBUTE_OFFLINE |
+                               FILE_ATTRIBUTE_ENCRYPTED |
+                               FILE_ATTRIBUTE_COMPRESSED))
+    return ERROR_NOT_SUPPORTED;
+
+  if (GetFileInformationByHandleEx(file,
+                                   FileStreamInfo,
+                                   streams,
+                                   sizeof streams)) {
+    if (streams[0].NextEntryOffset != 0 ||
+        streams[0].StreamNameLength != sizeof(L"::$DATA") - sizeof(WCHAR) ||
+        memcmp(streams[0].StreamName,
+               L"::$DATA",
+               sizeof(L"::$DATA") - sizeof(WCHAR)) != 0)
+      return ERROR_NOT_SUPPORTED;
+  } else {
+    error = GetLastError();
+    if (error == ERROR_MORE_DATA || error == ERROR_INSUFFICIENT_BUFFER)
+      return ERROR_NOT_SUPPORTED;
+    if (error != ERROR_HANDLE_EOF)
+      return error;
+  }
+
+  status = pNtQueryInformationFile(file,
+                                  &iosb,
+                                  &ea,
+                                  sizeof ea,
+                                  FileEaInformation);
+  if (!NT_SUCCESS(status))
+    return pRtlNtStatusToDosError(status);
+  if (ea.EaSize != 0)
+    return ERROR_NOT_SUPPORTED;
+
+  return ERROR_SUCCESS;
+}
+
+
+static DWORD fs__copyfile_clone(const WCHAR* src,
+                                const WCHAR* dst,
+                                int exclusive,
+                                int* cleanup_failed) {
+  uv__duplicate_extents_data extents;
+  FILE_FS_SIZE_INFORMATION fs_size;
+  struct {
+    FILE_FS_ATTRIBUTE_INFORMATION info;
+    WCHAR name[MAX_PATH];
+  } fs_attributes;
+  FILE_BASIC_INFO src_basic;
+  FILE_BASIC_INFO dst_basic;
+  FILE_BASIC_INFO times = {0};
+  FILE_ID_INFO src_id;
+  FILE_ID_INFO dst_id;
+  FILE_SET_SPARSE_BUFFER sparse;
+  FILE_DISPOSITION_INFO disposition;
+  IO_STATUS_BLOCK iosb;
+  LARGE_INTEGER file_size;
+  LARGE_INTEGER position;
+  HANDLE src_handle;
+  HANDLE dst_handle;
+  NTSTATUS status;
+  uint64_t cluster_size;
+  uint64_t clone_size;
+  uint64_t max_chunk;
+  uint64_t offset;
+  uint64_t chunk;
+  DWORD bytes_returned;
+  DWORD error;
+  int remove_on_error;
+
+  dst_handle = INVALID_HANDLE_VALUE;
+  remove_on_error = 0;
+  *cleanup_failed = 0;
+
+  src_handle = CreateFileW(src,
+                           GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_DELETE,
+                           NULL,
+                           OPEN_EXISTING,
+                           0,
+                           NULL);
+  if (src_handle == INVALID_HANDLE_VALUE)
+    return GetLastError();
+
+  if (exclusive && GetFileAttributesW(dst) != INVALID_FILE_ATTRIBUTES) {
+    error = ERROR_FILE_EXISTS;
+    goto out;
+  }
+
+  status = pNtQueryVolumeInformationFile(src_handle,
+                                         &iosb,
+                                         &fs_attributes,
+                                         sizeof fs_attributes,
+                                         FileFsAttributeInformation);
+  if (!NT_SUCCESS(status)) {
+    error = pRtlNtStatusToDosError(status);
+    goto out;
+  }
+  if (!(fs_attributes.info.FileSystemAttributes &
+        FILE_SUPPORTS_BLOCK_REFCOUNTING)) {
+    error = ERROR_NOT_SUPPORTED;
+    goto out;
+  }
+
+  error = fs__copyfile_clone_metadata(src_handle, &src_basic);
+  if (error != ERROR_SUCCESS)
+    goto out;
+  if (!GetFileInformationByHandleEx(src_handle,
+                                   FileIdInfo,
+                                   &src_id,
+                                   sizeof src_id) ||
+      !GetFileSizeEx(src_handle, &file_size)) {
+    error = GetLastError();
+    goto out;
+  }
+
+  status = pNtQueryVolumeInformationFile(src_handle,
+                                        &iosb,
+                                        &fs_size,
+                                        sizeof fs_size,
+                                        FileFsSizeInformation);
+  if (!NT_SUCCESS(status)) {
+    error = pRtlNtStatusToDosError(status);
+    goto out;
+  }
+
+  cluster_size = (uint64_t) fs_size.SectorsPerAllocationUnit *
+                 fs_size.BytesPerSector;
+  if (cluster_size == 0 ||
+      cluster_size > UINT32_MAX ||
+      (uint64_t) file_size.QuadPart > INT64_MAX - cluster_size + 1) {
+    error = ERROR_ARITHMETIC_OVERFLOW;
+    goto out;
+  }
+  clone_size = ((uint64_t) file_size.QuadPart + cluster_size - 1) /
+               cluster_size * cluster_size;
+  max_chunk = UINT32_MAX / cluster_size * cluster_size;
+
+  /* Open without truncation so a hard link to the source is safe. */
+  dst_handle = CreateFileW(dst,
+                           GENERIC_READ | GENERIC_WRITE | DELETE,
+                           FILE_SHARE_READ,
+                           NULL,
+                           exclusive ? CREATE_NEW : OPEN_ALWAYS,
+                           FILE_FLAG_OPEN_REPARSE_POINT,
+                           NULL);
+  error = GetLastError();
+  if (dst_handle == INVALID_HANDLE_VALUE)
+    goto out;
+  remove_on_error = exclusive || error != ERROR_ALREADY_EXISTS;
+
+  if (!GetFileInformationByHandleEx(dst_handle,
+                                   FileIdInfo,
+                                   &dst_id,
+                                   sizeof dst_id)) {
+    error = GetLastError();
+    goto out;
+  }
+  if (src_id.VolumeSerialNumber != dst_id.VolumeSerialNumber) {
+    error = ERROR_NOT_SAME_DEVICE;
+    goto out;
+  }
+  if (memcmp(&src_id.FileId, &dst_id.FileId, sizeof src_id.FileId) == 0) {
+    error = ERROR_SUCCESS;
+    goto out;
+  }
+
+  error = fs__copyfile_clone_metadata(dst_handle, &dst_basic);
+  if (error != ERROR_SUCCESS)
+    goto out;
+  if (dst_basic.FileAttributes & (FILE_ATTRIBUTE_READONLY |
+                                  FILE_ATTRIBUTE_HIDDEN)) {
+    error = ERROR_ACCESS_DENIED;
+    goto out;
+  }
+
+  if ((src_basic.FileAttributes ^ dst_basic.FileAttributes) &
+      FILE_ATTRIBUTE_INTEGRITY_STREAM) {
+    error = ERROR_NOT_SUPPORTED;
+    goto out;
+  }
+
+  /* Keep extending the destination from allocating data blocks. */
+  sparse.SetSparse = TRUE;
+  if ((clone_size != 0 ||
+       (src_basic.FileAttributes & FILE_ATTRIBUTE_SPARSE_FILE)) &&
+      !(dst_basic.FileAttributes & FILE_ATTRIBUTE_SPARSE_FILE)) {
+    if (!DeviceIoControl(dst_handle,
+                         FSCTL_SET_SPARSE,
+                         &sparse,
+                         sizeof sparse,
+                         NULL,
+                         0,
+                         &bytes_returned,
+                         NULL)) {
+      error = GetLastError();
+      goto out;
+    }
+    remove_on_error = 1;
+    dst_basic.FileAttributes |= FILE_ATTRIBUTE_SPARSE_FILE;
+  }
+
+  position.QuadPart = clone_size;
+  if (!SetFilePointerEx(dst_handle, position, NULL, FILE_BEGIN) ||
+      !SetEndOfFile(dst_handle)) {
+    error = GetLastError();
+    goto out;
+  }
+  remove_on_error = 1;
+
+  extents.file_handle = src_handle;
+  for (offset = 0; offset < clone_size; offset += chunk) {
+    chunk = clone_size - offset;
+    if (chunk > max_chunk)
+      chunk = max_chunk;
+
+    extents.source_offset.QuadPart = offset;
+    extents.target_offset.QuadPart = offset;
+    extents.byte_count.QuadPart = chunk;
+
+    if (!DeviceIoControl(dst_handle,
+                         FSCTL_DUPLICATE_EXTENTS_TO_FILE,
+                         &extents,
+                         sizeof extents,
+                         NULL,
+                         0,
+                         &bytes_returned,
+                         NULL)) {
+      error = GetLastError();
+      goto out;
+    }
+  }
+
+  if (clone_size != (uint64_t) file_size.QuadPart &&
+      (!SetFilePointerEx(dst_handle, file_size, NULL, FILE_BEGIN) ||
+       !SetEndOfFile(dst_handle))) {
+    error = GetLastError();
+    goto out;
+  }
+
+  if (!(src_basic.FileAttributes & FILE_ATTRIBUTE_SPARSE_FILE) &&
+      (dst_basic.FileAttributes & FILE_ATTRIBUTE_SPARSE_FILE)) {
+    sparse.SetSparse = FALSE;
+    if (!DeviceIoControl(dst_handle,
+                         FSCTL_SET_SPARSE,
+                         &sparse,
+                         sizeof sparse,
+                         NULL,
+                         0,
+                         &bytes_returned,
+                         NULL)) {
+      error = GetLastError();
+      goto out;
+    }
+  }
+
+  times.LastAccessTime = src_basic.LastAccessTime;
+  times.LastWriteTime = src_basic.LastWriteTime;
+  times.FileAttributes = src_basic.FileAttributes &
+                         (FILE_ATTRIBUTE_READONLY |
+                          FILE_ATTRIBUTE_HIDDEN |
+                          FILE_ATTRIBUTE_SYSTEM |
+                          FILE_ATTRIBUTE_ARCHIVE |
+                          FILE_ATTRIBUTE_TEMPORARY |
+                          FILE_ATTRIBUTE_NOT_CONTENT_INDEXED);
+  if (times.FileAttributes == 0)
+    times.FileAttributes = FILE_ATTRIBUTE_NORMAL;
+  if (!SetFileInformationByHandle(dst_handle,
+                                  FileBasicInfo,
+                                  &times,
+                                  sizeof times)) {
+    error = GetLastError();
+    goto out;
+  }
+
+  error = ERROR_SUCCESS;
+
+out:
+  if (dst_handle != INVALID_HANDLE_VALUE) {
+    if (error != ERROR_SUCCESS && remove_on_error) {
+      /* Remove the failed clone by handle. */
+      disposition.DeleteFile = TRUE;
+      if (!SetFileInformationByHandle(dst_handle,
+                                      FileDispositionInfo,
+                                      &disposition,
+                                      sizeof disposition))
+        *cleanup_failed = 1;
+    }
+    CloseHandle(dst_handle);
+  }
+  CloseHandle(src_handle);
+  return error;
+}
+
+
 static void fs__copyfile(uv_fs_t* req) {
   int flags;
-  int overwrite;
+  int exclusive;
+  int cleanup_failed;
+  DWORD error;
   uv_stat_t statbuf;
   uv_stat_t new_statbuf;
 
   flags = req->fs.info.file_flags;
+  exclusive = flags & UV_FS_COPYFILE_EXCL;
 
-  if (flags & UV_FS_COPYFILE_FICLONE_FORCE) {
-    SET_REQ_UV_ERROR(req, UV_ENOSYS, ERROR_NOT_SUPPORTED);
-    return;
+  if (flags & (UV_FS_COPYFILE_FICLONE | UV_FS_COPYFILE_FICLONE_FORCE)) {
+    error = fs__copyfile_clone(req->file.pathw,
+                              req->fs.info.new_pathw,
+                              exclusive,
+                              &cleanup_failed);
+    if (error == ERROR_SUCCESS) {
+      SET_REQ_RESULT(req, 0);
+      return;
+    }
+    if ((flags & UV_FS_COPYFILE_FICLONE_FORCE) || cleanup_failed) {
+      SET_REQ_WIN32_ERROR(req, error);
+      return;
+    }
   }
 
-  overwrite = flags & UV_FS_COPYFILE_EXCL;
-
-  if (CopyFileW(req->file.pathw, req->fs.info.new_pathw, overwrite) != 0) {
+  if (CopyFileW(req->file.pathw, req->fs.info.new_pathw, exclusive)) {
     SET_REQ_RESULT(req, 0);
     return;
   }
