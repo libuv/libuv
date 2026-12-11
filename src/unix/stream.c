@@ -1207,6 +1207,13 @@ void uv__stream_io(uv_loop_t* loop, uv__io_t* w, unsigned int events) {
 
   if (stream->connect_req) {
     uv__stream_connect(stream);
+
+    /* uv_cancel() feeds the watcher to run the callbacks of cancelled write
+     * requests. Run them now; nothing else does if the write queue is empty.
+     */
+    if (uv__stream_fd(stream) != -1)
+      uv__write_callbacks(stream);
+
     return;
   }
 
@@ -1261,7 +1268,9 @@ void uv__stream_io(uv_loop_t* loop, uv__io_t* w, unsigned int events) {
  * getsockopt.
  */
 static void uv__stream_connect(uv_stream_t* stream) {
+  struct pollfd pfd;
   int error;
+  int r;
   uv_connect_t* req = stream->connect_req;
   socklen_t errorsize = sizeof(int);
 
@@ -1287,6 +1296,24 @@ static void uv__stream_connect(uv_stream_t* stream) {
     } else {
       error = UV__ERR(error);
     }
+
+    /* SO_ERROR is also zero while the connect is still in progress. That
+     * happens when we get here because of uv__io_feed() (e.g. from uv_cancel()
+     * or uv_shutdown()) rather than because the socket became writable.
+     * Ask the kernel if the socket is really ready before reporting success.
+     */
+    if (error == 0) {
+      pfd.fd = uv__stream_fd(stream);
+      pfd.events = POLLOUT;
+      pfd.revents = 0;
+
+      do {
+        r = poll(&pfd, 1, 0);
+      } while (r == -1 && errno == EINTR);
+
+      if (r == 0)
+        return;  /* Still connecting. */
+    }
   }
 
   if (error == UV__ERR(EINPROGRESS))
@@ -1295,7 +1322,12 @@ static void uv__stream_connect(uv_stream_t* stream) {
   stream->connect_req = NULL;
   uv__req_unregister(stream->loop);
 
-  if (error < 0 || uv__queue_empty(&stream->write_queue)) {
+  /* Keep watching for POLLOUT if a shutdown was requested while connecting.
+   * uv__drain() takes care of it once the socket is writable.
+   */
+  if (error < 0 ||
+      (uv__queue_empty(&stream->write_queue) &&
+       !uv__is_stream_shutting(stream))) {
     uv__io_stop(stream->loop, &stream->io_watcher, POLLOUT);
   }
 

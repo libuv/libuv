@@ -692,6 +692,7 @@ if(LIBUV_BUILD_TESTS)
        test/test-tcp-close-reset.c
        test/test-tcp-connect-error-after-write.c
        test/test-tcp-connect-error.c
+       test/test-tcp-connect-pending.c
        test/test-tcp-connect-timeout.c
        test/test-tcp-connect6-error.c
        test/test-tcp-create-socket-early.c
