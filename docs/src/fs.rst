@@ -450,6 +450,54 @@ API
 
     .. versionchanged:: 1.10.0 sub-second precission is supported on Windows
 
+.. c:function:: int uv_fs_utime_ts(uv_loop_t* loop, uv_fs_t* req, const char* path, uv_timespec64_t atime, uv_timespec64_t mtime, uv_fs_cb cb)
+.. c:function:: int uv_fs_futime_ts(uv_loop_t* loop, uv_fs_t* req, uv_file file, uv_timespec64_t atime, uv_timespec64_t mtime, uv_fs_cb cb)
+.. c:function:: int uv_fs_lutime_ts(uv_loop_t* loop, uv_fs_t* req, const char* path, uv_timespec64_t atime, uv_timespec64_t mtime, uv_fs_cb cb)
+
+    Equivalent to :c:func:`uv_fs_utime`, :c:func:`uv_fs_futime`, and
+    :c:func:`uv_fs_lutime` respectively (and produce the same ``req->fs_type``
+    values: ``UV_FS_UTIME``, ``UV_FS_FUTIME``, and ``UV_FS_LUTIME``), but
+    accept :c:type:`uv_timespec64_t` timestamps instead of ``double``,
+    preserving nanosecond precision where supported by the underlying platform.
+
+    Setting ``tv_nsec`` to :c:macro:`UV_TIMESPEC_NOW` sets the timestamp to the
+    current time. Setting ``tv_nsec`` to :c:macro:`UV_TIMESPEC_OMIT` leaves the
+    timestamp untouched. ``tv_sec`` is ignored when ``tv_nsec`` is either
+    sentinel.
+
+    ``tv_nsec`` must be :c:macro:`UV_TIMESPEC_NOW`, :c:macro:`UV_TIMESPEC_OMIT`,
+    or in the range ``[0, 999999999]``; other values fail with ``UV_EINVAL``.
+    Timestamps whose ``tv_sec`` cannot be represented by the platform fail with
+    ``UV_EOVERFLOW`` (on Unix platforms with narrower or unsigned ``time_t``)
+    or ``UV_EINVAL`` (on Windows outside the representable ``FILETIME`` range).
+
+    On platforms with lower timestamp resolution, timestamps are truncated to
+    the platform's native precision (100 nanoseconds on Windows, seconds on
+    z/OS and AIX < 7.1).
+
+    .. note::
+      z/OS: `uv_fs_lutime_ts()` is not implemented for z/OS and returns
+      ``UV_ENOSYS``.
+
+    .. note::
+      AIX: `uv_fs_futime_ts()` and `uv_fs_lutime_ts()` only work for AIX 7.1
+      and newer, and return ``UV_ENOSYS`` on older versions. On AIX < 7.1,
+      setting only one of `atime` or `mtime` to ``UV_TIMESPEC_OMIT`` also
+      returns ``UV_ENOSYS``.
+
+    .. versionadded:: 1.54.0
+
+.. c:macro:: UV_TIMESPEC_NOW
+.. c:macro:: UV_TIMESPEC_OMIT
+
+    Sentinel values for ``uv_timespec64_t.tv_nsec`` used with
+    :c:func:`uv_fs_utime_ts`, :c:func:`uv_fs_futime_ts`, and
+    :c:func:`uv_fs_lutime_ts` to set a timestamp to the current time or leave
+    it unchanged, respectively. ``tv_sec`` is ignored when either sentinel is
+    set.
+
+    .. versionadded:: 1.54.0
+
 .. c:function:: int uv_fs_link(uv_loop_t* loop, uv_fs_t* req, const char* path, const char* new_path, uv_fs_cb cb)
 
     Equivalent to :man:`link(2)`.

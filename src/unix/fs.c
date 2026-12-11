@@ -42,6 +42,7 @@
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/uio.h>
+#include <time.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -203,6 +204,43 @@ static int uv__fs_fdatasync(uv_fs_t* req) {
 }
 
 
+static void uv__fs_set_utime(uv_fs_t* req,
+                             uv_timespec64_t atime,
+                             uv_timespec64_t mtime) {
+  uv_timespec64_t ts[2];
+  STATIC_ASSERT(sizeof(ts) <= sizeof(req->bufsml));
+  ts[0] = atime;
+  ts[1] = mtime;
+  memcpy(req->bufsml, ts, sizeof(ts));
+}
+
+
+UV_UNUSED(static void uv__fs_get_utime(const uv_fs_t* req,
+                                       uv_timespec64_t ts[2])) {
+  STATIC_ASSERT(2 * sizeof(ts[0]) <= sizeof(req->bufsml));
+  memcpy(ts, req->bufsml, 2 * sizeof(ts[0]));
+}
+
+
+UV_UNUSED(static int uv__fs_to_time_t(int64_t sec, time_t* out)) {
+  time_t t;
+
+  if (sec < 0 && (time_t) -1 > 0) {
+    errno = EOVERFLOW;
+    return -1;
+  }
+
+  t = (time_t) sec;
+  if ((int64_t) t != sec) {
+    errno = EOVERFLOW;
+    return -1;
+  }
+
+  *out = t;
+  return 0;
+}
+
+
 #if defined(__APPLE__)                                                        \
     || defined(_AIX71)                                                        \
     || defined(__DragonFly__)                                                 \
@@ -213,22 +251,23 @@ static int uv__fs_fdatasync(uv_fs_t* req) {
     || defined(__linux__)                                                     \
     || defined(__sun)                                                         \
     || defined(__QNX__)
-static struct timespec uv__fs_to_timespec(double time) {
-  struct timespec ts;
-
-  if (uv__isinf(time))
-    return (struct timespec){UTIME_NOW, UTIME_NOW};
-  if (uv__isnan(time))
-    return (struct timespec){UTIME_OMIT, UTIME_OMIT};
-
-  ts.tv_sec  = time;
-  ts.tv_nsec = (time - ts.tv_sec) * 1e9;
-
-  if (ts.tv_nsec < 0) {
-    ts.tv_nsec += 1e9;
-    ts.tv_sec -= 1;
+static int uv__fs_to_timespec(uv_timespec64_t t, struct timespec* ts) {
+  if (t.tv_nsec == UV_TIMESPEC_NOW) {
+    ts->tv_sec = 0;
+    ts->tv_nsec = UTIME_NOW;
+    return 0;
   }
-  return ts;
+  if (t.tv_nsec == UV_TIMESPEC_OMIT) {
+    ts->tv_sec = 0;
+    ts->tv_nsec = UTIME_OMIT;
+    return 0;
+  }
+
+  if (uv__fs_to_time_t(t.tv_sec, &ts->tv_sec))
+    return -1;
+
+  ts->tv_nsec = t.tv_nsec;
+  return 0;
 }
 #endif
 
@@ -244,17 +283,36 @@ static int uv__fs_futime(uv_fs_t* req) {
     || defined(__linux__)                                                     \
     || defined(__sun)                                                         \
     || defined(__QNX__)
+  uv_timespec64_t uvts[2];
   struct timespec ts[2];
-  ts[0] = uv__fs_to_timespec(req->atime);
-  ts[1] = uv__fs_to_timespec(req->mtime);
+  uv__fs_get_utime(req, uvts);
+  if (uv__fs_to_timespec(uvts[0], &ts[0]) ||
+      uv__fs_to_timespec(uvts[1], &ts[1])) {
+    return -1;
+  }
   return futimens(req->file, ts);
 #elif defined(__MVS__)
+  uv_timespec64_t uvts[2];
   attrib_t atr;
+  time_t now;
+  uv__fs_get_utime(req, uvts);
   memset(&atr, 0, sizeof(atr));
-  atr.att_mtimechg = 1;
-  atr.att_atimechg = 1;
-  atr.att_mtime = req->mtime;
-  atr.att_atime = req->atime;
+  if (uvts[0].tv_nsec == UV_TIMESPEC_NOW || uvts[1].tv_nsec == UV_TIMESPEC_NOW)
+    now = time(NULL);
+  if (uvts[1].tv_nsec != UV_TIMESPEC_OMIT) {
+    atr.att_mtimechg = 1;
+    if (uvts[1].tv_nsec == UV_TIMESPEC_NOW)
+      atr.att_mtime = now;
+    else if (uv__fs_to_time_t(uvts[1].tv_sec, &atr.att_mtime))
+      return -1;
+  }
+  if (uvts[0].tv_nsec != UV_TIMESPEC_OMIT) {
+    atr.att_atimechg = 1;
+    if (uvts[0].tv_nsec == UV_TIMESPEC_NOW)
+      atr.att_atime = now;
+    else if (uv__fs_to_time_t(uvts[0].tv_sec, &atr.att_atime))
+      return -1;
+  }
   return __fchattr(req->file, &atr, sizeof(atr));
 #else
   errno = ENOSYS;
@@ -1150,22 +1208,68 @@ static int uv__fs_utime(uv_fs_t* req) {
     || defined(__linux__)                                                     \
     || defined(__sun)                                                         \
     || defined(__QNX__)
+  uv_timespec64_t uvts[2];
   struct timespec ts[2];
-  ts[0] = uv__fs_to_timespec(req->atime);
-  ts[1] = uv__fs_to_timespec(req->mtime);
+  uv__fs_get_utime(req, uvts);
+  if (uv__fs_to_timespec(uvts[0], &ts[0]) ||
+      uv__fs_to_timespec(uvts[1], &ts[1])) {
+    return -1;
+  }
   return utimensat(AT_FDCWD, req->path, ts, 0);
 #elif defined(_AIX) && !defined(_AIX71)
+  uv_timespec64_t uvts[2];
   struct utimbuf buf;
-  buf.actime = req->atime;
-  buf.modtime = req->mtime;
+  time_t now;
+  uv__fs_get_utime(req, uvts);
+  if (uvts[0].tv_nsec == UV_TIMESPEC_OMIT &&
+      uvts[1].tv_nsec == UV_TIMESPEC_OMIT) {
+    struct stat sb;
+    return stat(req->path, &sb);
+  }
+  if (uvts[0].tv_nsec == UV_TIMESPEC_OMIT ||
+      uvts[1].tv_nsec == UV_TIMESPEC_OMIT) {
+    errno = ENOSYS;
+    return -1;
+  }
+  if (uvts[0].tv_nsec == UV_TIMESPEC_NOW &&
+      uvts[1].tv_nsec == UV_TIMESPEC_NOW) {
+    return utime(req->path, NULL);
+  }
+  if (uvts[0].tv_nsec == UV_TIMESPEC_NOW ||
+      uvts[1].tv_nsec == UV_TIMESPEC_NOW) {
+    now = time(NULL);
+  }
+  if (uvts[0].tv_nsec == UV_TIMESPEC_NOW)
+    buf.actime = now;
+  else if (uv__fs_to_time_t(uvts[0].tv_sec, &buf.actime))
+    return -1;
+  if (uvts[1].tv_nsec == UV_TIMESPEC_NOW)
+    buf.modtime = now;
+  else if (uv__fs_to_time_t(uvts[1].tv_sec, &buf.modtime))
+    return -1;
   return utime(req->path, &buf);
 #elif defined(__MVS__)
+  uv_timespec64_t uvts[2];
   attrib_t atr;
+  time_t now;
+  uv__fs_get_utime(req, uvts);
   memset(&atr, 0, sizeof(atr));
-  atr.att_mtimechg = 1;
-  atr.att_atimechg = 1;
-  atr.att_mtime = req->mtime;
-  atr.att_atime = req->atime;
+  if (uvts[0].tv_nsec == UV_TIMESPEC_NOW || uvts[1].tv_nsec == UV_TIMESPEC_NOW)
+    now = time(NULL);
+  if (uvts[1].tv_nsec != UV_TIMESPEC_OMIT) {
+    atr.att_mtimechg = 1;
+    if (uvts[1].tv_nsec == UV_TIMESPEC_NOW)
+      atr.att_mtime = now;
+    else if (uv__fs_to_time_t(uvts[1].tv_sec, &atr.att_mtime))
+      return -1;
+  }
+  if (uvts[0].tv_nsec != UV_TIMESPEC_OMIT) {
+    atr.att_atimechg = 1;
+    if (uvts[0].tv_nsec == UV_TIMESPEC_NOW)
+      atr.att_atime = now;
+    else if (uv__fs_to_time_t(uvts[0].tv_sec, &atr.att_atime))
+      return -1;
+  }
   return __lchattr((char*) req->path, &atr, sizeof(atr));
 #else
   errno = ENOSYS;
@@ -1185,9 +1289,13 @@ static int uv__fs_lutime(uv_fs_t* req) {
     || defined(__linux__)                                                     \
     || defined(__sun)                                                         \
     || defined(__QNX__)
+  uv_timespec64_t uvts[2];
   struct timespec ts[2];
-  ts[0] = uv__fs_to_timespec(req->atime);
-  ts[1] = uv__fs_to_timespec(req->mtime);
+  uv__fs_get_utime(req, uvts);
+  if (uv__fs_to_timespec(uvts[0], &ts[0]) ||
+      uv__fs_to_timespec(uvts[1], &ts[1])) {
+    return -1;
+  }
   return utimensat(AT_FDCWD, req->path, ts, AT_SYMLINK_NOFOLLOW);
 #else
   errno = ENOSYS;
@@ -1910,18 +2018,50 @@ int uv_fs_ftruncate(uv_loop_t* loop,
 }
 
 
+int uv_fs_futime_ts(uv_loop_t* loop,
+                    uv_fs_t* req,
+                    uv_file file,
+                    uv_timespec64_t atime,
+                    uv_timespec64_t mtime,
+                    uv_fs_cb cb) {
+  INIT(FUTIME);
+  if (!uv__timespec64_valid(atime) || !uv__timespec64_valid(mtime))
+    return UV_EINVAL;
+  req->file = file;
+  uv__fs_set_utime(req, atime, mtime);
+  POST;
+}
+
+
 int uv_fs_futime(uv_loop_t* loop,
                  uv_fs_t* req,
                  uv_file file,
                  double atime,
                  double mtime,
                  uv_fs_cb cb) {
-  INIT(FUTIME);
-  req->file = file;
-  req->atime = atime;
-  req->mtime = mtime;
+  return uv_fs_futime_ts(loop,
+                         req,
+                         file,
+                         uv__double_to_timespec64(atime),
+                         uv__double_to_timespec64(mtime),
+                         cb);
+}
+
+
+int uv_fs_lutime_ts(uv_loop_t* loop,
+                    uv_fs_t* req,
+                    const char* path,
+                    uv_timespec64_t atime,
+                    uv_timespec64_t mtime,
+                    uv_fs_cb cb) {
+  INIT(LUTIME);
+  if (!uv__timespec64_valid(atime) || !uv__timespec64_valid(mtime))
+    return UV_EINVAL;
+  PATH;
+  uv__fs_set_utime(req, atime, mtime);
   POST;
 }
+
 
 int uv_fs_lutime(uv_loop_t* loop,
                  uv_fs_t* req,
@@ -1929,11 +2069,12 @@ int uv_fs_lutime(uv_loop_t* loop,
                  double atime,
                  double mtime,
                  uv_fs_cb cb) {
-  INIT(LUTIME);
-  PATH;
-  req->atime = atime;
-  req->mtime = mtime;
-  POST;
+  return uv_fs_lutime_ts(loop,
+                         req,
+                         path,
+                         uv__double_to_timespec64(atime),
+                         uv__double_to_timespec64(mtime),
+                         cb);
 }
 
 
@@ -2194,17 +2335,33 @@ int uv_fs_unlink(uv_loop_t* loop, uv_fs_t* req, const char* path, uv_fs_cb cb) {
 }
 
 
+int uv_fs_utime_ts(uv_loop_t* loop,
+                   uv_fs_t* req,
+                   const char* path,
+                   uv_timespec64_t atime,
+                   uv_timespec64_t mtime,
+                   uv_fs_cb cb) {
+  INIT(UTIME);
+  if (!uv__timespec64_valid(atime) || !uv__timespec64_valid(mtime))
+    return UV_EINVAL;
+  PATH;
+  uv__fs_set_utime(req, atime, mtime);
+  POST;
+}
+
+
 int uv_fs_utime(uv_loop_t* loop,
                 uv_fs_t* req,
                 const char* path,
                 double atime,
                 double mtime,
                 uv_fs_cb cb) {
-  INIT(UTIME);
-  PATH;
-  req->atime = atime;
-  req->mtime = mtime;
-  POST;
+  return uv_fs_utime_ts(loop,
+                        req,
+                        path,
+                        uv__double_to_timespec64(atime),
+                        uv__double_to_timespec64(mtime),
+                        cb);
 }
 
 
