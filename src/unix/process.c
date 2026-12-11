@@ -78,6 +78,10 @@ extern char **environ;
 # include <grp.h>
 #endif
 
+#if defined(__NetBSD__)
+# include <sys/sysctl.h>
+#endif
+
 #if defined(__linux__) && !defined(__ANDROID__)
 # include <sched.h>
 #endif
@@ -495,6 +499,35 @@ static void uv__spawn_init_can_use_setsid(void) {
 #endif
 
 
+#if defined(__NetBSD__)
+/* Until PR kern/60653 was fixed, posix_spawn() left the stack base of the
+ * new image in the calling process: getcontext() in the parent and
+ * AT_STACKBASE in the child then point outside the actual stack, which
+ * breaks garbage collectors that scan the stack. The fix is in 11.99.8,
+ * 11.1 and 10.3. Check the running kernel, not the headers.
+ */
+static int uv__spawn_netbsd_stackbase_fixed(void) {
+  int which[] = {CTL_KERN, KERN_OSREV};
+  int rev;
+  size_t len;
+
+  len = sizeof(rev);
+  if (sysctl(which, ARRAY_SIZE(which), &rev, &len, NULL, 0))
+    return 0;
+
+  if (rev >= 1199000800)  /* 11.99.8 */
+    return 1;
+  if (rev >= 1199000000)
+    return 0;
+  if (rev >= 1101000000)  /* 11.1 */
+    return 1;
+  if (rev >= 1100000000)
+    return 0;
+  return rev >= 1003000000;  /* 10.3 */
+}
+#endif
+
+
 #if defined(__linux__) && !defined(__ANDROID__)
 static int uv__spawn_probe_clone_vm(void* arg) {
   (void) arg;
@@ -509,6 +542,8 @@ static void uv__spawn_init_posix_spawn(void) {
    * Unices in that it returns 0 instead of EACCES or ENOENT for paths
    * that don't exist. See https://github.com/libuv/libuv/issues/5240.
    */
+#elif defined(__NetBSD__)
+  posix_spawn_works = uv__spawn_netbsd_stackbase_fixed();
 #else
 #if !defined(__linux__) && !defined(_AIX) && !defined(__PASE__)
   posix_spawn_works = 1;
