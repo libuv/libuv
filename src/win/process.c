@@ -788,11 +788,16 @@ static WCHAR* find_path(WCHAR *env) {
  * Called on Windows thread-pool thread to indicate that
  * a child process has exited.
  */
-static void CALLBACK exit_wait_callback(void* data, BOOLEAN didTimeout) {
+static void CALLBACK exit_wait_callback(PTP_CALLBACK_INSTANCE instance,
+                                        void* data,
+                                        PTP_WAIT wait,
+                                        TP_WAIT_RESULT wait_result) {
   uv_process_t* process = (uv_process_t*) data;
   uv_loop_t* loop = process->loop;
 
-  assert(didTimeout == FALSE);
+  (void) instance;
+  SetThreadpoolWait(wait, NULL, NULL);
+  assert(wait_result == WAIT_OBJECT_0);
   assert(process);
   assert(!process->exit_cb_pending);
 
@@ -820,7 +825,7 @@ void uv__process_proc_exit(uv_loop_t* loop, uv_process_t* handle) {
 
   /* Unregister from process notification. */
   if (handle->wait_handle != INVALID_HANDLE_VALUE) {
-    UnregisterWait(handle->wait_handle);
+    uv__unregister_wait(handle->wait_handle);
     handle->wait_handle = INVALID_HANDLE_VALUE;
   }
 
@@ -858,12 +863,7 @@ void uv__process_close(uv_loop_t* loop, uv_process_t* handle) {
   if (handle->wait_handle != INVALID_HANDLE_VALUE) {
     /* This blocks until either the wait was cancelled, or the callback has
      * completed. */
-    BOOL r = UnregisterWaitEx(handle->wait_handle, INVALID_HANDLE_VALUE);
-    if (!r) {
-      /* This should never happen, and if it happens, we can't recover... */
-      uv_fatal_error(GetLastError(), "UnregisterWaitEx");
-    }
-
+    uv__unregister_wait_sync(handle->wait_handle);
     handle->wait_handle = INVALID_HANDLE_VALUE;
   }
 
@@ -1187,11 +1187,12 @@ int uv_spawn(uv_loop_t* loop,
   }
 
   /* Setup notifications for when the child process exits. */
-  result = RegisterWaitForSingleObject(&process->wait_handle,
-      process->process_handle, exit_wait_callback, (void*)process, INFINITE,
-      WT_EXECUTEINWAITTHREAD | WT_EXECUTEONLYONCE);
+  result = uv__register_wait(&process->wait_handle,
+                             process->process_handle,
+                             exit_wait_callback,
+                             process);
   if (!result) {
-    uv_fatal_error(GetLastError(), "RegisterWaitForSingleObject");
+    uv_fatal_error(GetLastError(), "CreateThreadpoolWait");
   }
 
   CloseHandle(info.hThread);

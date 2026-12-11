@@ -576,14 +576,21 @@ void uv_library_shutdown(void) {
   if (uv__exchange_int_relaxed(&was_shutdown, 1))
     return;
 
+#ifdef _WIN32
+  uv__console_stop();
+#endif
   uv__process_title_cleanup();
-  uv__signal_cleanup();
 #ifdef __MVS__
   /* TODO(itodorov) - zos: revisit when Woz compiler is available. */
   uv__os390_cleanup();
 #else
   uv__threadpool_cleanup();
 #endif
+#ifdef _WIN32
+  uv__win_threadpool_cleanup();
+  uv__console_cleanup();
+#endif
+  uv__signal_cleanup();
 }
 
 

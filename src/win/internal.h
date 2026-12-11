@@ -291,6 +291,13 @@ HANDLE uv__stdio_handle(BYTE* buffer, int fd);
  * Winapi and ntapi utility functions
  */
 void uv__winapi_init(void);
+BOOL uv__queue_work(PTP_WORK_CALLBACK callback, void* context);
+BOOL uv__register_wait(HANDLE* wait_handle,
+                       HANDLE object,
+                       PTP_WAIT_CALLBACK callback,
+                       void* context);
+void uv__unregister_wait(HANDLE wait_handle);
+void uv__unregister_wait_sync(HANDLE wait_handle);
 
 
 /*
