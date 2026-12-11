@@ -1270,6 +1270,14 @@ int uv_os_homedir(char* buffer, size_t* size) {
      uv_os_getenv(). */
   r = uv_os_getenv("HOME", buffer, size);
 
+  if (r == 0) {
+    /* The returned directory should not have a trailing slash. */
+    while (*size > 1 && buffer[*size - 1] == '/') {
+      (*size)--;
+      buffer[*size] = '\0';
+    }
+  }
+
   if (r != UV_ENOENT)
     return r;
 
