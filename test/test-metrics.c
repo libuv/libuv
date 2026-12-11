@@ -24,7 +24,6 @@
 #include <string.h> /* memset */
 
 #define UV_NS_TO_MS 1000000
-#define TIMER_SPIN_TIME (600 * UV_NS_TO_MS)
 
 typedef struct {
   uv_fs_t open_req;
@@ -38,13 +37,13 @@ static fs_reqs_t fs_reqs;
 static int pool_events_counter;
 
 
-static void timer_spin_cb(uv_timer_t* handle) {
-  uint64_t t;
+static void timer_sleep_cb(uv_timer_t* handle) {
+  uint64_t start;
 
-  (*(int*) handle->data)++;
-  t = uv_hrtime();
-  /* Spend time in the callback that must not count as idle. */
-  while (uv_hrtime() - t < TIMER_SPIN_TIME) { }
+  start = uv_hrtime();
+  /* Time spent in the callback must not count as time spent polling. */
+  uv_sleep(600);
+  *(uint64_t*) handle->data = uv_hrtime() - start;
 }
 
 
@@ -54,30 +53,30 @@ TEST_IMPL(metrics_idle_time) {
 #endif
   const uint64_t timeout = 1000;
   uv_timer_t timer;
+  uint64_t callback_time;
   uint64_t start;
   uint64_t elapsed;
   uint64_t idle_time;
-  int cntr;
 
-  cntr = 0;
-  timer.data = &cntr;
+  callback_time = 0;
+  timer.data = &callback_time;
 
   ASSERT_OK(uv_loop_configure(uv_default_loop(), UV_METRICS_IDLE_TIME));
   ASSERT_OK(uv_timer_init(uv_default_loop(), &timer));
-  ASSERT_OK(uv_timer_start(&timer, timer_spin_cb, timeout, 0));
+  ASSERT_OK(uv_timer_start(&timer, timer_sleep_cb, timeout, 0));
 
   start = uv_hrtime();
   ASSERT_OK(uv_run(uv_default_loop(), UV_RUN_DEFAULT));
   elapsed = uv_hrtime() - start;
-  ASSERT_GT(cntr, 0);
+  ASSERT_UINT64_GT(callback_time, 0);
 
   idle_time = uv_metrics_idle_time(uv_default_loop());
 
   /* Polling can take longer than the timer delay when the process is
-   * descheduled. Use the measured run time and exclude the callback's spin.
+   * descheduled. Subtract the measured callback duration from the run time.
    */
-  ASSERT_UINT64_GE(elapsed, TIMER_SPIN_TIME);
-  ASSERT_UINT64_LE(idle_time, elapsed - TIMER_SPIN_TIME);
+  ASSERT_UINT64_GE(elapsed, callback_time);
+  ASSERT_UINT64_LE(idle_time, elapsed - callback_time);
   ASSERT_UINT64_GE(idle_time, (timeout - 500) * UV_NS_TO_MS);
 
   MAKE_VALGRIND_HAPPY(uv_default_loop());
@@ -89,19 +88,19 @@ static void metrics_routine_cb(void* arg) {
   const uint64_t timeout = 1000;
   uv_loop_t loop;
   uv_timer_t timer;
+  uint64_t callback_time;
   uint64_t idle_time;
-  int cntr;
 
-  cntr = 0;
-  timer.data = &cntr;
+  callback_time = 0;
+  timer.data = &callback_time;
 
   ASSERT_OK(uv_loop_init(&loop));
   ASSERT_OK(uv_loop_configure(&loop, UV_METRICS_IDLE_TIME));
   ASSERT_OK(uv_timer_init(&loop, &timer));
-  ASSERT_OK(uv_timer_start(&timer, timer_spin_cb, timeout, 0));
+  ASSERT_OK(uv_timer_start(&timer, timer_sleep_cb, timeout, 0));
 
   ASSERT_OK(uv_run(&loop, UV_RUN_DEFAULT));
-  ASSERT_GT(cntr, 0);
+  ASSERT_UINT64_GT(callback_time, 0);
 
   idle_time = uv_metrics_idle_time(&loop);
 
