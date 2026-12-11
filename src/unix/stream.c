@@ -818,10 +818,19 @@ static int uv__try_write(uv_stream_t* stream,
   if (n >= 0)
     return n;
 
-  if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ENOBUFS)
+  if (errno == EAGAIN || errno == EWOULDBLOCK)
     return UV_EAGAIN;
 
 #ifdef __APPLE__
+  /* macOS copies a stream write into mbuf chains of up to 64 KiB and queues
+   * each chain before it allocates the next one. If it runs out of mbufs,
+   * write() and writev() fail with ENOBUFS even when earlier chains were
+   * queued already, and there is no way to tell how many bytes that was.
+   * Retrying would send those bytes twice, so report the error instead.
+   */
+  if (errno == ENOBUFS)
+    return UV_ENOBUFS;
+
   /* macOS versions 10.10 and 10.15 - and presumbaly 10.11 to 10.14, too -
    * have a bug where a race condition causes the kernel to return EPROTOTYPE
    * because the socket isn't fully constructed. It's probably the result of
@@ -834,6 +843,9 @@ static int uv__try_write(uv_stream_t* stream,
   if (errno == EPROTOTYPE)
     return UV_ECONNRESET;
 #endif  /* __APPLE__ */
+
+  if (errno == ENOBUFS)
+    return UV_EAGAIN;
 
   return UV__ERR(errno);
 }
