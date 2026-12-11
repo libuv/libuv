@@ -114,3 +114,35 @@ TEST_IMPL(getnameinfo_basic_ip6) {
   MAKE_VALGRIND_HAPPY(uv_default_loop());
   return 0;
 }
+
+
+TEST_IMPL(getnameinfo_null_loop) {
+  int r;
+
+  r = uv_ip4_addr(address_ip4, port, &addr4);
+  ASSERT_OK(r);
+
+  r = uv_getnameinfo(NULL,
+                     &req,
+                     &getnameinfo_req,
+                     (const struct sockaddr*)&addr4,
+                     0);
+  ASSERT_EQ(r, UV_EINVAL);
+
+#if defined(__QEMU__)
+  RETURN_SKIP("Test does not currently work in QEMU");
+#endif
+
+  r = uv_getnameinfo(NULL,
+                     &req,
+                     NULL,
+                     (const struct sockaddr*)&addr4,
+                     0);
+  ASSERT_OK(r);
+  ASSERT_NULL(req.loop);
+  ASSERT_EQ(req.type, UV_GETNAMEINFO);
+  ASSERT_NE(req.host[0], '\0');
+  ASSERT_NE(req.service[0], '\0');
+
+  return 0;
+}

@@ -58,7 +58,8 @@ static void uv__getnameinfo_done(struct uv__work* w, int status) {
   char* service;
 
   req = container_of(w, uv_getnameinfo_t, work_req);
-  uv__req_unregister(req->loop);
+  if (req->loop != NULL)
+    uv__req_unregister(req->loop);
   host = service = NULL;
 
   if (status == UV_ECANCELED) {
@@ -86,6 +87,9 @@ int uv_getnameinfo(uv_loop_t* loop,
   if (req == NULL || addr == NULL)
     return UV_EINVAL;
 
+  if (loop == NULL && getnameinfo_cb != NULL)
+    return UV_EINVAL;
+
   if (addr->sa_family == AF_INET) {
     memcpy(&req->storage,
            addr,
@@ -98,7 +102,9 @@ int uv_getnameinfo(uv_loop_t* loop,
     return UV_EINVAL;
   }
 
-  uv__req_init(loop, (uv_req_t*)req, UV_GETNAMEINFO);
+  UV_REQ_INIT(req, UV_GETNAMEINFO);
+  if (loop != NULL)
+    uv__req_register(loop);
 
   req->getnameinfo_cb = getnameinfo_cb;
   req->flags = flags;
