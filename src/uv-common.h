@@ -487,4 +487,53 @@ static inline int uv__isnan(double d) {
   return (v << 1 >> 53) == 2047 && !!(v << 12);
 }
 
+#define UV__NSEC_MAX 999999999
+
+static inline int uv__timespec64_valid(uv_timespec64_t ts) {
+  return ts.tv_nsec == UV_TIMESPEC_NOW ||
+         ts.tv_nsec == UV_TIMESPEC_OMIT ||
+         (ts.tv_nsec >= 0 && ts.tv_nsec <= UV__NSEC_MAX);
+}
+
+static inline uv_timespec64_t uv__double_to_timespec64(double time) {
+  uv_timespec64_t ts;
+
+  if (uv__isinf(time)) {
+    ts.tv_sec = 0;
+    ts.tv_nsec = UV_TIMESPEC_NOW;
+    return ts;
+  }
+
+  if (uv__isnan(time)) {
+    ts.tv_sec = 0;
+    ts.tv_nsec = UV_TIMESPEC_OMIT;
+    return ts;
+  }
+
+  if (time >= 9223372036854775808.0) {
+    ts.tv_sec = INT64_MAX;
+    ts.tv_nsec = 0;
+    return ts;
+  }
+
+  if (time < -9223372036854775808.0) {
+    ts.tv_sec = INT64_MIN;
+    ts.tv_nsec = 0;
+    return ts;
+  }
+
+  ts.tv_sec = (int64_t) time;
+  ts.tv_nsec = (int32_t) ((time - ts.tv_sec) * 1e9);
+
+  if (ts.tv_nsec < 0) {
+    ts.tv_nsec += 1000000000;
+    ts.tv_sec -= 1;
+  } else if (ts.tv_nsec >= 1000000000) {
+    ts.tv_nsec -= 1000000000;
+    ts.tv_sec += 1;
+  }
+
+  return ts;
+}
+
 #endif /* UV_COMMON_H_ */
