@@ -508,7 +508,8 @@ static void uv__spawn_init_posix_spawn(void) {
 #elif defined(__sun) && !defined(__illumos__)
   /* Solaris posix_spawn() may return ENOENT when an already started
    * shell cannot find its command. Use fork() to preserve the shell
-   * exit status. */
+   * exit status.
+   */
 #else
 #if !defined(__linux__) && !defined(_AIX) && !defined(__PASE__)
   posix_spawn_works = 1;
