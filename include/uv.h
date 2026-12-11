@@ -399,6 +399,9 @@ typedef struct {
   int32_t tv_nsec;
 } uv_timespec64_t;
 
+#define UV_TIMESPEC_NOW  0x3FFFFFFF
+#define UV_TIMESPEC_OMIT 0x3FFFFFFE
+
 /* XXX(bnoordhuis) not 2038-proof, https://github.com/libuv/libuv/issues/3864 */
 typedef struct {
   long tv_sec;
@@ -1663,6 +1666,24 @@ UV_EXTERN int uv_fs_lutime(uv_loop_t* loop,
                            double atime,
                            double mtime,
                            uv_fs_cb cb);
+UV_EXTERN int uv_fs_utime_ts(uv_loop_t* loop,
+                             uv_fs_t* req,
+                             const char* path,
+                             uv_timespec64_t atime,
+                             uv_timespec64_t mtime,
+                             uv_fs_cb cb);
+UV_EXTERN int uv_fs_futime_ts(uv_loop_t* loop,
+                              uv_fs_t* req,
+                              uv_file file,
+                              uv_timespec64_t atime,
+                              uv_timespec64_t mtime,
+                              uv_fs_cb cb);
+UV_EXTERN int uv_fs_lutime_ts(uv_loop_t* loop,
+                              uv_fs_t* req,
+                              const char* path,
+                              uv_timespec64_t atime,
+                              uv_timespec64_t mtime,
+                              uv_fs_cb cb);
 UV_EXTERN int uv_fs_lstat(uv_loop_t* loop,
                           uv_fs_t* req,
                           const char* path,

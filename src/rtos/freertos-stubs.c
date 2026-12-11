@@ -161,6 +161,12 @@ int uv_fs_futime(uv_loop_t* loop, uv_fs_t* req, uv_file file, double atime,
   return UV_ENOTSUP;
 }
 
+int uv_fs_futime_ts(uv_loop_t* loop, uv_fs_t* req, uv_file file,
+                    uv_timespec64_t atime, uv_timespec64_t mtime,
+                    uv_fs_cb cb) {
+  return UV_ENOTSUP;
+}
+
 int uv_fs_get_system_error(const uv_fs_t*) {
   return UV_ENOTSUP;
 }
@@ -181,6 +187,12 @@ int uv_fs_lstat(uv_loop_t* loop, uv_fs_t* req, const char* path, uv_fs_cb cb) {
 
 int uv_fs_lutime(uv_loop_t* loop, uv_fs_t* req, const char* path,
                  double atime, double mtime, uv_fs_cb cb) {
+  return UV_ENOTSUP;
+}
+
+int uv_fs_lutime_ts(uv_loop_t* loop, uv_fs_t* req, const char* path,
+                    uv_timespec64_t atime, uv_timespec64_t mtime,
+                    uv_fs_cb cb) {
   return UV_ENOTSUP;
 }
 
@@ -294,6 +306,11 @@ int uv_fs_unlink(uv_loop_t* loop, uv_fs_t* req,
 
 int uv_fs_utime(uv_loop_t* loop, uv_fs_t* req, const char* path, double atime,
                 double mtime, uv_fs_cb cb) {
+  return UV_ENOTSUP;
+}
+
+int uv_fs_utime_ts(uv_loop_t* loop, uv_fs_t* req, const char* path,
+                   uv_timespec64_t atime, uv_timespec64_t mtime, uv_fs_cb cb) {
   return UV_ENOTSUP;
 }
 

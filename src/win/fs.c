@@ -133,12 +133,30 @@ static void uv__filetime_to_timespec(uv_timespec_t *ts, int64_t filetime) {
   }
 }
 
-#define TIME_T_TO_FILETIME(time, filetime_ptr)                              \
-  do {                                                                      \
-    int64_t bigtime = ((time) * TICKS_PER_SEC + WIN_TO_UNIX_TICK_OFFSET);   \
-    (filetime_ptr)->dwLowDateTime = (uint64_t) bigtime & 0xFFFFFFFF;        \
-    (filetime_ptr)->dwHighDateTime = (uint64_t) bigtime >> 32;              \
-  } while(0)
+static int fs__timespec_to_filetime(uv_timespec64_t ts, FILETIME* ft) {
+  const int64_t min_sec = -WIN_TO_UNIX_TICK_OFFSET / TICKS_PER_SEC;
+  const int64_t max_ticks = INT64_MAX - WIN_TO_UNIX_TICK_OFFSET;
+  const int64_t max_sec = max_ticks / TICKS_PER_SEC;
+  const int64_t max_rem_ticks = max_ticks % TICKS_PER_SEC;
+  int64_t ticks;
+  int64_t bigtime;
+
+  ticks = ts.tv_nsec / NSEC_PER_TICK;
+
+  /* Reject timestamps outside the representable positive FILETIME range
+   * [1, INT64_MAX], avoiding signed overflow and the special FILETIME values
+   * 0 (omit), -1 (disable updates), and -2 (resume updates).
+   */
+  if (ts.tv_sec < min_sec || (ts.tv_sec == min_sec && ticks == 0))
+    return -1;
+  if (ts.tv_sec > max_sec || (ts.tv_sec == max_sec && ticks > max_rem_ticks))
+    return -1;
+
+  bigtime = ts.tv_sec * TICKS_PER_SEC + ticks + WIN_TO_UNIX_TICK_OFFSET;
+  ft->dwLowDateTime = (uint64_t) bigtime & 0xFFFFFFFF;
+  ft->dwHighDateTime = (uint64_t) bigtime >> 32;
+  return 0;
+}
 
 #define IS_SLASH(c) ((c) == L'\\' || (c) == L'/')
 #define IS_LETTER(c) (((c) >= L'a' && (c) <= L'z') || \
@@ -2651,27 +2669,50 @@ fchmod_cleanup:
 }
 
 
-static int fs__utime_handle(HANDLE handle, double atime, double mtime) {
+static void fs__set_utime(uv_fs_t* req,
+                          uv_timespec64_t atime,
+                          uv_timespec64_t mtime) {
+  uv_timespec64_t ts[2];
+  STATIC_ASSERT(sizeof(ts) <= sizeof(req->fs.info.bufsml));
+  ts[0] = atime;
+  ts[1] = mtime;
+  memcpy(req->fs.info.bufsml, ts, sizeof(ts));
+}
+
+
+static void fs__get_utime(const uv_fs_t* req, uv_timespec64_t ts[2]) {
+  STATIC_ASSERT(2 * sizeof(ts[0]) <= sizeof(req->fs.info.bufsml));
+  memcpy(ts, req->fs.info.bufsml, 2 * sizeof(ts[0]));
+}
+
+
+static int fs__utime_handle(HANDLE handle,
+                            uv_timespec64_t atime,
+                            uv_timespec64_t mtime) {
   FILETIME filetime_as, *filetime_a = &filetime_as;
   FILETIME filetime_ms, *filetime_m = &filetime_ms;
   FILETIME now;
 
-  if (uv__isinf(atime) || uv__isinf(mtime))
+  if (atime.tv_nsec == UV_TIMESPEC_NOW || mtime.tv_nsec == UV_TIMESPEC_NOW)
     GetSystemTimeAsFileTime(&now);
 
-  if (uv__isinf(atime))
+  if (atime.tv_nsec == UV_TIMESPEC_NOW)
     filetime_a = &now;
-  else if (uv__isnan(atime))
+  else if (atime.tv_nsec == UV_TIMESPEC_OMIT)
     filetime_a = NULL;
-  else
-    TIME_T_TO_FILETIME(atime, filetime_a);
+  else if (fs__timespec_to_filetime(atime, filetime_a) != 0) {
+    SetLastError(ERROR_INVALID_PARAMETER);
+    return -1;
+  }
 
-  if (uv__isinf(mtime))
+  if (mtime.tv_nsec == UV_TIMESPEC_NOW)
     filetime_m = &now;
-  else if (uv__isnan(mtime))
+  else if (mtime.tv_nsec == UV_TIMESPEC_OMIT)
     filetime_m = NULL;
-  else
-    TIME_T_TO_FILETIME(mtime, filetime_m);
+  else if (fs__timespec_to_filetime(mtime, filetime_m) != 0) {
+    SetLastError(ERROR_INVALID_PARAMETER);
+    return -1;
+  }
 
   if (!SetFileTime(handle, NULL, filetime_a, filetime_m))
     return -1;
@@ -2680,8 +2721,8 @@ static int fs__utime_handle(HANDLE handle, double atime, double mtime) {
 }
 
 static DWORD fs__utime_impl_from_path(WCHAR* path,
-                                      double atime,
-                                      double mtime,
+                                      uv_timespec64_t atime,
+                                      uv_timespec64_t mtime,
                                       int do_lutime) {
   HANDLE handle;
   DWORD flags;
@@ -2713,11 +2754,13 @@ static DWORD fs__utime_impl_from_path(WCHAR* path,
 }
 
 static void fs__utime_impl(uv_fs_t* req, int do_lutime) {
+  uv_timespec64_t ts[2];
   DWORD error;
 
+  fs__get_utime(req, ts);
   error = fs__utime_impl_from_path(req->file.pathw,
-                                   req->fs.time.atime,
-                                   req->fs.time.mtime,
+                                   ts[0],
+                                   ts[1],
                                    do_lutime);
 
   if (error != 0) {
@@ -2743,6 +2786,7 @@ static void fs__utime(uv_fs_t* req) {
 
 
 static void fs__futime(uv_fs_t* req) {
+  uv_timespec64_t ts[2];
   int fd = req->file.fd;
   HANDLE handle;
   VERIFY_FD(fd, req);
@@ -2754,7 +2798,8 @@ static void fs__futime(uv_fs_t* req) {
     return;
   }
 
-  if (fs__utime_handle(handle, req->fs.time.atime, req->fs.time.mtime) != 0) {
+  fs__get_utime(req, ts);
+  if (fs__utime_handle(handle, ts[0], ts[1]) != 0) {
     SET_REQ_WIN32_ERROR(req, GetLastError());
     return;
   }
@@ -3771,46 +3816,101 @@ int uv_fs_fchmod(uv_loop_t* loop, uv_fs_t* req, uv_file fd, int mode,
 }
 
 
-int uv_fs_utime(uv_loop_t* loop, uv_fs_t* req, const char* path, double atime,
-    double mtime, uv_fs_cb cb) {
+int uv_fs_utime_ts(uv_loop_t* loop,
+                   uv_fs_t* req,
+                   const char* path,
+                   uv_timespec64_t atime,
+                   uv_timespec64_t mtime,
+                   uv_fs_cb cb) {
   int err;
 
   INIT(UV_FS_UTIME);
+  if (!uv__timespec64_valid(atime) || !uv__timespec64_valid(mtime)) {
+    SET_REQ_UV_ERROR(req, UV_EINVAL, ERROR_INVALID_PARAMETER);
+    return UV_EINVAL;
+  }
   err = fs__capture_path(req, path, NULL, cb != NULL);
   if (err) {
     SET_REQ_WIN32_ERROR(req, err);
     return req->result;
   }
 
-  req->fs.time.atime = atime;
-  req->fs.time.mtime = mtime;
+  fs__set_utime(req, atime, mtime);
+  POST;
+}
+
+
+int uv_fs_utime(uv_loop_t* loop, uv_fs_t* req, const char* path, double atime,
+    double mtime, uv_fs_cb cb) {
+  return uv_fs_utime_ts(loop,
+                        req,
+                        path,
+                        uv__double_to_timespec64(atime),
+                        uv__double_to_timespec64(mtime),
+                        cb);
+}
+
+
+int uv_fs_futime_ts(uv_loop_t* loop,
+                    uv_fs_t* req,
+                    uv_file fd,
+                    uv_timespec64_t atime,
+                    uv_timespec64_t mtime,
+                    uv_fs_cb cb) {
+  INIT(UV_FS_FUTIME);
+  if (!uv__timespec64_valid(atime) || !uv__timespec64_valid(mtime)) {
+    SET_REQ_UV_ERROR(req, UV_EINVAL, ERROR_INVALID_PARAMETER);
+    return UV_EINVAL;
+  }
+  req->file.fd = fd;
+  fs__set_utime(req, atime, mtime);
   POST;
 }
 
 
 int uv_fs_futime(uv_loop_t* loop, uv_fs_t* req, uv_file fd, double atime,
     double mtime, uv_fs_cb cb) {
-  INIT(UV_FS_FUTIME);
-  req->file.fd = fd;
-  req->fs.time.atime = atime;
-  req->fs.time.mtime = mtime;
-  POST;
+  return uv_fs_futime_ts(loop,
+                         req,
+                         fd,
+                         uv__double_to_timespec64(atime),
+                         uv__double_to_timespec64(mtime),
+                         cb);
 }
 
-int uv_fs_lutime(uv_loop_t* loop, uv_fs_t* req, const char* path, double atime,
-    double mtime, uv_fs_cb cb) {
+
+int uv_fs_lutime_ts(uv_loop_t* loop,
+                    uv_fs_t* req,
+                    const char* path,
+                    uv_timespec64_t atime,
+                    uv_timespec64_t mtime,
+                    uv_fs_cb cb) {
   int err;
 
   INIT(UV_FS_LUTIME);
+  if (!uv__timespec64_valid(atime) || !uv__timespec64_valid(mtime)) {
+    SET_REQ_UV_ERROR(req, UV_EINVAL, ERROR_INVALID_PARAMETER);
+    return UV_EINVAL;
+  }
   err = fs__capture_path(req, path, NULL, cb != NULL);
   if (err) {
     SET_REQ_WIN32_ERROR(req, err);
     return req->result;
   }
 
-  req->fs.time.atime = atime;
-  req->fs.time.mtime = mtime;
+  fs__set_utime(req, atime, mtime);
   POST;
+}
+
+
+int uv_fs_lutime(uv_loop_t* loop, uv_fs_t* req, const char* path, double atime,
+    double mtime, uv_fs_cb cb) {
+  return uv_fs_lutime_ts(loop,
+                         req,
+                         path,
+                         uv__double_to_timespec64(atime),
+                         uv__double_to_timespec64(mtime),
+                         cb);
 }
 
 

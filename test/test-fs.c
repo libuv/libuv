@@ -80,6 +80,12 @@ typedef struct {
   double mtime;
 } utime_check_t;
 
+typedef struct {
+  const char* path;
+  uv_timespec64_t atime;
+  uv_timespec64_t mtime;
+} utime_ts_check_t;
+
 #ifdef _WIN32
 # ifndef REPARSE_DATA_BUFFER
 typedef struct _REPARSE_DATA_BUFFER {
@@ -979,6 +985,132 @@ static void lutime_cb(uv_fs_t* req) {
 
   c = req->data;
   check_utime(c->path, c->atime, c->mtime, /* test_lutime */ 1);
+
+  uv_fs_req_cleanup(req);
+  lutime_cb_count++;
+}
+
+
+static void check_timespec_match(uv_timespec_t actual,
+                                 uv_timespec64_t expected,
+                                 int has_subsec) {
+  int64_t sec;
+  int32_t nsec;
+
+  if (expected.tv_nsec == UV_TIMESPEC_NOW) {
+    ASSERT_GT(actual.tv_sec, 1739710000);
+    return;
+  }
+
+  if (expected.tv_nsec == UV_TIMESPEC_OMIT)
+    return;
+
+  sec = actual.tv_sec;
+  nsec = actual.tv_nsec;
+
+  /* Older APFS and SunOS can return unnormalized negative tv_nsec for
+   * pre-epoch timestamps.
+   */
+  if (nsec < 0) {
+    nsec += 1000000000;
+    sec -= 1;
+  }
+
+  if (!has_subsec) {
+    if (expected.tv_sec >= 0 || expected.tv_nsec == 0) {
+      ASSERT_EQ(sec, expected.tv_sec);
+    } else {
+      ASSERT_GE(sec, expected.tv_sec);
+      ASSERT_LE(sec, expected.tv_sec + 1);
+    }
+    return;
+  }
+
+  ASSERT_EQ(sec, expected.tv_sec);
+#ifdef _WIN32
+  ASSERT_EQ(nsec / 100, expected.tv_nsec / 100);
+#else
+  ASSERT_GE(nsec, 0);
+  ASSERT_LE(nsec, expected.tv_nsec);
+# if !defined(__HAIKU__)
+  if (nsec % 100 != 0)
+    ASSERT_EQ(nsec, expected.tv_nsec);
+  else
+# endif
+    ASSERT_LT(expected.tv_nsec - nsec, 10000000);
+#endif
+}
+
+
+static void check_utime_ts(const char* path,
+                           uv_timespec64_t atime,
+                           uv_timespec64_t mtime,
+                           int test_lutime) {
+  uv_stat_t* s;
+  uv_fs_t req;
+  int has_subsec;
+  int r;
+
+  if (test_lutime)
+    r = uv_fs_lstat(loop, &req, path, NULL);
+  else
+    r = uv_fs_stat(loop, &req, path, NULL);
+
+  ASSERT_OK(r);
+  ASSERT_OK(req.result);
+  s = &req.statbuf;
+  has_subsec = (s->st_atim.tv_nsec != 0 || s->st_mtim.tv_nsec != 0);
+
+  /* Linux does not allow reading reliably the atime of a symlink
+   * since readlink() can update it.
+   */
+  if (!test_lutime)
+    check_timespec_match(s->st_atim, atime, has_subsec);
+
+  check_timespec_match(s->st_mtim, mtime, has_subsec);
+
+  uv_fs_req_cleanup(&req);
+}
+
+
+static void utime_ts_cb(uv_fs_t* req) {
+  utime_ts_check_t* c;
+
+  ASSERT_PTR_EQ(req, &utime_req);
+  ASSERT_OK(req->result);
+  ASSERT_EQ(req->fs_type, UV_FS_UTIME);
+
+  c = req->data;
+  check_utime_ts(c->path, c->atime, c->mtime, /* test_lutime */ 0);
+
+  uv_fs_req_cleanup(req);
+  utime_cb_count++;
+}
+
+
+static void futime_ts_cb(uv_fs_t* req) {
+  utime_ts_check_t* c;
+
+  ASSERT_PTR_EQ(req, &futime_req);
+  ASSERT_OK(req->result);
+  ASSERT_EQ(req->fs_type, UV_FS_FUTIME);
+
+  c = req->data;
+  check_utime_ts(c->path, c->atime, c->mtime, /* test_lutime */ 0);
+
+  uv_fs_req_cleanup(req);
+  futime_cb_count++;
+}
+
+
+static void lutime_ts_cb(uv_fs_t* req) {
+  utime_ts_check_t* c;
+
+  ASSERT_OK(req->result);
+  ASSERT_EQ(req->fs_type, UV_FS_LUTIME);
+
+  c = req->data;
+  check_utime_ts(c->path, c->atime, c->mtime, /* test_lutime */ 1);
 
   uv_fs_req_cleanup(req);
   lutime_cb_count++;
@@ -3350,6 +3482,423 @@ TEST_FS_IMPL(fs_lutime) {
 }
 
 
+TEST_FS_IMPL(fs_utime_ts) {
+  static const int32_t bad_nsecs[] = {
+    -1,
+    1000000000,
+    UV_TIMESPEC_OMIT - 1,
+    UV_TIMESPEC_NOW + 1,
+    INT32_MIN,
+    INT32_MAX,
+  };
+  const uv_timespec64_t now = { INT64_MAX, UV_TIMESPEC_NOW };
+  const uv_timespec64_t omit = { INT64_MIN, UV_TIMESPEC_OMIT };
+  const char* path = "test_file";
+  const char* path2 = "test_file2";
+  utime_ts_check_t checkme;
+  uv_timespec64_t atime;
+  uv_timespec64_t mtime;
+  uv_timespec64_t observed_atime;
+  uv_timespec64_t observed_mtime;
+  uv_timespec64_t bad;
+  uv_fs_t req;
+  size_t i;
+  int r;
+
+  /* Setup. */
+  loop = uv_default_loop();
+  unlink(path);
+  unlink(path2);
+  r = uv_fs_open(NULL, &req, path, UV_FS_O_RDWR | UV_FS_O_CREAT,
+                 S_IWUSR | S_IRUSR, NULL);
+  ASSERT_GE(r, 0);
+  ASSERT_GE(req.result, 0);
+  uv_fs_req_cleanup(&req);
+  ASSERT_OK(uv_fs_close(loop, &req, r, NULL));
+
+  /* Timestamps that cannot be represented exactly in IEEE 754 double. */
+  atime.tv_sec = 1700000000;
+  atime.tv_nsec = 123456789;
+  mtime.tv_sec = 1700000001;
+  mtime.tv_nsec = 987654321;
+
+  ASSERT_OK(uv_fs_utime_ts(NULL, &req, path, atime, mtime, NULL));
+  ASSERT_OK(req.result);
+  uv_fs_req_cleanup(&req);
+  check_utime_ts(path, atime, mtime, /* test_lutime */ 0);
+
+  /* Record exact observed values to verify OMIT preserves them bit-for-bit. */
+  ASSERT_OK(uv_fs_stat(NULL, &req, path, NULL));
+  observed_atime.tv_sec = req.statbuf.st_atim.tv_sec;
+  observed_atime.tv_nsec = req.statbuf.st_atim.tv_nsec;
+  observed_mtime.tv_sec = req.statbuf.st_mtim.tv_sec;
+  observed_mtime.tv_nsec = req.statbuf.st_mtim.tv_nsec;
+  uv_fs_req_cleanup(&req);
+
+  /* OMIT leaves both timestamps unchanged (and ignores tv_sec). */
+  ASSERT_OK(uv_fs_utime_ts(NULL, &req, path, omit, omit, NULL));
+  ASSERT_OK(req.result);
+  uv_fs_req_cleanup(&req);
+  ASSERT_OK(uv_fs_stat(NULL, &req, path, NULL));
+  ASSERT_EQ(req.statbuf.st_atim.tv_sec, observed_atime.tv_sec);
+  ASSERT_EQ(req.statbuf.st_atim.tv_nsec, observed_atime.tv_nsec);
+  ASSERT_EQ(req.statbuf.st_mtim.tv_sec, observed_mtime.tv_sec);
+  ASSERT_EQ(req.statbuf.st_mtim.tv_nsec, observed_mtime.tv_nsec);
+  uv_fs_req_cleanup(&req);
+
+  /* NOW updates atime while OMIT leaves mtime unchanged (ignoring tv_sec). */
+  ASSERT_OK(uv_fs_utime_ts(NULL, &req, path, now, omit, NULL));
+  ASSERT_OK(req.result);
+  uv_fs_req_cleanup(&req);
+  check_utime_ts(path, now, mtime, /* test_lutime */ 0);
+
+  /* Restore and test OMIT atime + NOW mtime. */
+  ASSERT_OK(uv_fs_utime_ts(NULL, &req, path, atime, mtime, NULL));
+  ASSERT_OK(req.result);
+  uv_fs_req_cleanup(&req);
+  ASSERT_OK(uv_fs_utime_ts(NULL, &req, path, omit, now, NULL));
+  ASSERT_OK(req.result);
+  uv_fs_req_cleanup(&req);
+  check_utime_ts(path, atime, now, /* test_lutime */ 0);
+
+  /* Boundary valid tv_nsec values: 0 and 999999999. */
+  atime.tv_sec = 1700000000;
+  atime.tv_nsec = 0;
+  mtime.tv_sec = 1700000001;
+  mtime.tv_nsec = 999999999;
+  ASSERT_OK(uv_fs_utime_ts(NULL, &req, path, atime, mtime, NULL));
+  ASSERT_OK(req.result);
+  uv_fs_req_cleanup(&req);
+  check_utime_ts(path, atime, mtime, /* test_lutime */ 0);
+
+  /* Round-trip: stat(path) -> utime_ts(path2) -> stat(path2). */
+  r = uv_fs_open(NULL, &req, path2, UV_FS_O_RDWR | UV_FS_O_CREAT,
+                 S_IWUSR | S_IRUSR, NULL);
+  ASSERT_GE(r, 0);
+  uv_fs_req_cleanup(&req);
+  ASSERT_OK(uv_fs_close(loop, &req, r, NULL));
+
+  ASSERT_OK(uv_fs_stat(NULL, &req, path, NULL));
+  atime.tv_sec = req.statbuf.st_atim.tv_sec;
+  atime.tv_nsec = req.statbuf.st_atim.tv_nsec;
+  mtime.tv_sec = req.statbuf.st_mtim.tv_sec;
+  mtime.tv_nsec = req.statbuf.st_mtim.tv_nsec;
+  uv_fs_req_cleanup(&req);
+
+  ASSERT_OK(uv_fs_utime_ts(NULL, &req, path2, atime, mtime, NULL));
+  ASSERT_OK(req.result);
+  uv_fs_req_cleanup(&req);
+
+  ASSERT_OK(uv_fs_stat(NULL, &req, path2, NULL));
+  ASSERT_EQ(req.statbuf.st_atim.tv_sec, atime.tv_sec);
+  ASSERT_EQ(req.statbuf.st_atim.tv_nsec, atime.tv_nsec);
+  ASSERT_EQ(req.statbuf.st_mtim.tv_sec, mtime.tv_sec);
+  ASSERT_EQ(req.statbuf.st_mtim.tv_nsec, mtime.tv_nsec);
+  uv_fs_req_cleanup(&req);
+
+  /* Pre-epoch negative tv_sec with positive tv_nsec. */
+#if !defined(__QNX__)
+  atime.tv_sec = -14245441;
+  atime.tv_nsec = 750000100;
+  mtime = atime;
+  r = uv_fs_utime_ts(NULL, &req, path, atime, mtime, NULL);
+#if !defined(__linux__)   && \
+    !defined(_WIN32)      && \
+    !defined(__APPLE__)   && \
+    !defined(__FreeBSD__) && \
+    !defined(__sun)
+  if (r == 0) {
+    ASSERT_OK(req.result);
+    uv_fs_req_cleanup(&req);
+    check_utime_ts(path, atime, mtime, /* test_lutime */ 0);
+  } else {
+    ASSERT_EQ(r, UV_EINVAL);
+    uv_fs_req_cleanup(&req);
+  }
+#else
+  ASSERT_OK(r);
+  ASSERT_OK(req.result);
+  uv_fs_req_cleanup(&req);
+  check_utime_ts(path, atime, mtime, /* test_lutime */ 0);
+#endif
+#endif
+
+  /* Out-of-range tv_sec values must fail rather than overflow or wrap. */
+  atime.tv_sec = 1700000000;
+  atime.tv_nsec = 0;
+#ifdef _WIN32
+  {
+    static const uv_timespec64_t oob_times[] = {
+      { INT64_MAX, 0 },
+      { INT64_MIN, 0 },
+      { (INT64_C(1) << 57) + 1700000000, 0 },
+      { -INT64_C(11644473600), 0 },
+      { -INT64_C(11644473600), 99 },
+      { -INT64_C(11644473601), 999999900 },
+      { -INT64_C(11644473601), 999999800 },
+      { INT64_C(910692730085), 477580800 },
+    };
+    for (i = 0; i < ARRAY_SIZE(oob_times); i++) {
+      ASSERT_EQ(UV_EINVAL,
+                uv_fs_utime_ts(NULL, &req, path, oob_times[i], atime, NULL));
+      uv_fs_req_cleanup(&req);
+      ASSERT_EQ(UV_EINVAL,
+                uv_fs_utime_ts(NULL, &req, path, atime, oob_times[i], NULL));
+      uv_fs_req_cleanup(&req);
+    }
+    ASSERT_EQ(UV_EINVAL, uv_fs_utime(NULL, &req, path, 1e300, 1e300, NULL));
+    uv_fs_req_cleanup(&req);
+    ASSERT_EQ(UV_EINVAL, uv_fs_utime(NULL, &req, path, -1e300, -1e300, NULL));
+    uv_fs_req_cleanup(&req);
+  }
+#else
+  if (sizeof(time_t) == 4) {
+    bad.tv_sec = (int64_t) INT32_MAX + 1;
+    bad.tv_nsec = 0;
+    ASSERT_EQ(UV_EOVERFLOW, uv_fs_utime_ts(NULL, &req, path, bad, atime, NULL));
+    uv_fs_req_cleanup(&req);
+    ASSERT_EQ(UV_EOVERFLOW, uv_fs_utime_ts(NULL, &req, path, atime, bad, NULL));
+    uv_fs_req_cleanup(&req);
+    bad.tv_sec = (int64_t) INT32_MIN - 1;
+    ASSERT_EQ(UV_EOVERFLOW, uv_fs_utime_ts(NULL, &req, path, bad, atime, NULL));
+    uv_fs_req_cleanup(&req);
+  }
+#endif
+
+  /* Validation of invalid tv_nsec values (sync and async). */
+  for (i = 0; i < ARRAY_SIZE(bad_nsecs); i++) {
+    bad.tv_sec = 1700000000;
+    bad.tv_nsec = bad_nsecs[i];
+    ASSERT_EQ(UV_EINVAL, uv_fs_utime_ts(NULL, &req, path, bad, atime, NULL));
+    ASSERT_EQ(UV_EINVAL, uv_fs_utime_ts(NULL, &req, path, atime, bad, NULL));
+    ASSERT_EQ(UV_EINVAL,
+              uv_fs_utime_ts(loop, &req, path, bad, atime, utime_ts_cb));
+    uv_fs_req_cleanup(&req);
+  }
+  ASSERT_OK(uv_run(loop, UV_RUN_DEFAULT));
+  ASSERT_EQ(0, utime_cb_count);
+
+  /* Async utime_ts. */
+  atime.tv_sec = 1291404900;
+  atime.tv_nsec = 246813579;
+  mtime.tv_sec = 1291404901;
+  mtime.tv_nsec = 135792468;
+  checkme.path = path;
+  checkme.atime = atime;
+  checkme.mtime = mtime;
+  utime_req.data = &checkme;
+  r = uv_fs_utime_ts(loop, &utime_req, path, atime, mtime, utime_ts_cb);
+  ASSERT_OK(r);
+  uv_run(loop, UV_RUN_DEFAULT);
+  ASSERT_EQ(1, utime_cb_count);
+
+  /* Cleanup. */
+  unlink(path);
+  unlink(path2);
+
+  MAKE_VALGRIND_HAPPY(loop);
+  return 0;
+}
+
+
+TEST_FS_IMPL(fs_futime_ts) {
+  const uv_timespec64_t now = { 0, UV_TIMESPEC_NOW };
+  const uv_timespec64_t omit = { 0, UV_TIMESPEC_OMIT };
+  const uv_timespec64_t bad = { 1700000000, 1000000000 };
+  const char* path = "test_file";
+  utime_ts_check_t checkme;
+  uv_timespec64_t atime;
+  uv_timespec64_t mtime;
+  uv_file file;
+  uv_fs_t req;
+  int r;
+
+#if defined(_AIX) && !defined(_AIX71)
+  RETURN_SKIP("futime is not implemented for AIX versions below 7.1");
+#endif
+
+  /* Setup. */
+  loop = uv_default_loop();
+  unlink(path);
+  r = uv_fs_open(NULL, &req, path, UV_FS_O_RDWR | UV_FS_O_CREAT,
+                 S_IWUSR | S_IRUSR, NULL);
+  ASSERT_GE(r, 0);
+  ASSERT_GE(req.result, 0);
+  uv_fs_req_cleanup(&req);
+  ASSERT_OK(uv_fs_close(loop, &req, r, NULL));
+
+  file = uv_fs_open(NULL, &req, path, UV_FS_O_RDWR, 0, NULL);
+  ASSERT_GE(file, 0);
+  uv_fs_req_cleanup(&req);
+
+  atime.tv_sec = 1700000000;
+  atime.tv_nsec = 123456789;
+  mtime.tv_sec = 1700000001;
+  mtime.tv_nsec = 987654321;
+
+  r = uv_fs_futime_ts(NULL, &req, file, atime, mtime, NULL);
+#if defined(__CYGWIN__) || defined(__MSYS__)
+  ASSERT_EQ(r, UV_ENOSYS);
+  RETURN_SKIP("futime not supported on Cygwin");
+#endif
+  ASSERT_OK(r);
+  ASSERT_OK(req.result);
+  uv_fs_req_cleanup(&req);
+  check_utime_ts(path, atime, mtime, /* test_lutime */ 0);
+
+  ASSERT_OK(uv_fs_futime_ts(NULL, &req, file, omit, omit, NULL));
+  ASSERT_OK(req.result);
+  uv_fs_req_cleanup(&req);
+  check_utime_ts(path, atime, mtime, /* test_lutime */ 0);
+
+  ASSERT_OK(uv_fs_futime_ts(NULL, &req, file, now, omit, NULL));
+  ASSERT_OK(req.result);
+  uv_fs_req_cleanup(&req);
+  check_utime_ts(path, now, mtime, /* test_lutime */ 0);
+
+  ASSERT_OK(uv_fs_futime_ts(NULL, &req, file, atime, mtime, NULL));
+  ASSERT_OK(req.result);
+  uv_fs_req_cleanup(&req);
+  ASSERT_OK(uv_fs_futime_ts(NULL, &req, file, omit, now, NULL));
+  ASSERT_OK(req.result);
+  uv_fs_req_cleanup(&req);
+  check_utime_ts(path, atime, now, /* test_lutime */ 0);
+
+  /* Invalid tv_nsec. */
+  ASSERT_EQ(UV_EINVAL, uv_fs_futime_ts(NULL, &req, file, bad, mtime, NULL));
+  ASSERT_EQ(UV_EINVAL, uv_fs_futime_ts(NULL, &req, file, atime, bad, NULL));
+
+  /* Async futime_ts. */
+  atime.tv_sec = 1291404900;
+  atime.tv_nsec = 246813579;
+  mtime.tv_sec = 1291404901;
+  mtime.tv_nsec = 135792468;
+  checkme.path = path;
+  checkme.atime = atime;
+  checkme.mtime = mtime;
+  futime_req.data = &checkme;
+  r = uv_fs_futime_ts(loop, &futime_req, file, atime, mtime, futime_ts_cb);
+  ASSERT_OK(r);
+  uv_run(loop, UV_RUN_DEFAULT);
+  ASSERT_EQ(1, futime_cb_count);
+
+  /* Cleanup. */
+  ASSERT_OK(uv_fs_close(NULL, &req, file, NULL));
+  uv_fs_req_cleanup(&req);
+  unlink(path);
+
+  MAKE_VALGRIND_HAPPY(loop);
+  return 0;
+}
+
+
+TEST_FS_IMPL(fs_lutime_ts) {
+  const uv_timespec64_t now = { 0, UV_TIMESPEC_NOW };
+  const uv_timespec64_t omit = { 0, UV_TIMESPEC_OMIT };
+  const uv_timespec64_t bad = { 1700000000, -1 };
+  const char* path = "test_file";
+  const char* symlink_path = "test_file_symlink";
+  utime_ts_check_t checkme;
+  uv_timespec64_t atime;
+  uv_timespec64_t mtime;
+  uv_timespec_t target_mtime;
+  uv_fs_t req;
+  int r, s;
+
+  /* Setup. */
+  loop = uv_default_loop();
+  unlink(path);
+  r = uv_fs_open(NULL, &req, path, UV_FS_O_RDWR | UV_FS_O_CREAT,
+                 S_IWUSR | S_IRUSR, NULL);
+  ASSERT_GE(r, 0);
+  ASSERT_GE(req.result, 0);
+  uv_fs_req_cleanup(&req);
+  ASSERT_OK(uv_fs_close(loop, &req, r, NULL));
+
+  ASSERT_OK(uv_fs_stat(NULL, &req, path, NULL));
+  target_mtime = req.statbuf.st_mtim;
+  uv_fs_req_cleanup(&req);
+
+  unlink(symlink_path);
+  s = uv_fs_symlink(NULL, &req, path, symlink_path, 0, NULL);
+#ifdef _WIN32
+  if (s == UV_EPERM) {
+    RETURN_SKIP(
+        "Symlink creation requires elevated console (with admin rights)");
+  }
+#endif
+  ASSERT_OK(s);
+  ASSERT_OK(req.result);
+  uv_fs_req_cleanup(&req);
+
+  atime.tv_sec = 1700000000;
+  atime.tv_nsec = 123456789;
+  mtime.tv_sec = 1700000001;
+  mtime.tv_nsec = 987654321;
+
+  r = uv_fs_lutime_ts(NULL, &req, symlink_path, atime, mtime, NULL);
+#if (defined(_AIX) && !defined(_AIX71)) || defined(__MVS__)
+  ASSERT_EQ(r, UV_ENOSYS);
+  RETURN_SKIP("lutime is not implemented for z/OS and AIX versions below 7.1");
+#endif
+  ASSERT_OK(r);
+  ASSERT_OK(req.result);
+  uv_fs_req_cleanup(&req);
+  check_utime_ts(symlink_path, atime, mtime, /* test_lutime */ 1);
+
+  /* Target file mtime must not have been modified by lutime_ts. */
+  ASSERT_OK(uv_fs_stat(NULL, &req, path, NULL));
+  ASSERT_EQ(req.statbuf.st_mtim.tv_sec, target_mtime.tv_sec);
+  ASSERT_EQ(req.statbuf.st_mtim.tv_nsec, target_mtime.tv_nsec);
+  uv_fs_req_cleanup(&req);
+
+  ASSERT_OK(uv_fs_lutime_ts(NULL, &req, symlink_path, omit, omit, NULL));
+  ASSERT_OK(req.result);
+  uv_fs_req_cleanup(&req);
+  check_utime_ts(symlink_path, atime, mtime, /* test_lutime */ 1);
+
+  ASSERT_OK(uv_fs_lutime_ts(NULL, &req, symlink_path, now, omit, NULL));
+  ASSERT_OK(req.result);
+  uv_fs_req_cleanup(&req);
+  check_utime_ts(symlink_path, now, mtime, /* test_lutime */ 1);
+
+  ASSERT_OK(uv_fs_lutime_ts(NULL, &req, symlink_path, atime, mtime, NULL));
+  ASSERT_OK(req.result);
+  uv_fs_req_cleanup(&req);
+  ASSERT_OK(uv_fs_lutime_ts(NULL, &req, symlink_path, omit, now, NULL));
+  ASSERT_OK(req.result);
+  uv_fs_req_cleanup(&req);
+  check_utime_ts(symlink_path, atime, now, /* test_lutime */ 1);
+
+  /* Invalid tv_nsec. */
+  ASSERT_EQ(UV_EINVAL,
+            uv_fs_lutime_ts(NULL, &req, symlink_path, bad, mtime, NULL));
+  ASSERT_EQ(UV_EINVAL,
+            uv_fs_lutime_ts(NULL, &req, symlink_path, atime, bad, NULL));
+
+  /* Async lutime_ts. */
+  atime.tv_sec = 1291404900;
+  atime.tv_nsec = 246813579;
+  mtime.tv_sec = 1291404901;
+  mtime.tv_nsec = 135792468;
+  checkme.path = symlink_path;
+  checkme.atime = atime;
+  checkme.mtime = mtime;
+  req.data = &checkme;
+  r = uv_fs_lutime_ts(loop, &req, symlink_path, atime, mtime, lutime_ts_cb);
+  ASSERT_OK(r);
+  uv_run(loop, UV_RUN_DEFAULT);
+  ASSERT_EQ(1, lutime_cb_count);
+
+  /* Cleanup. */
+  unlink(path);
+  unlink(symlink_path);
+
+  MAKE_VALGRIND_HAPPY(loop);
+  return 0;
+}
+
+
 TEST_FS_IMPL(fs_stat_missing_path) {
   uv_fs_t req;
   int r;
@@ -4742,6 +5291,18 @@ TEST_IMPL(fs_null_req) {
 
   r = uv_fs_futime(NULL, NULL, 0, 0.0, 0.0, NULL);
   ASSERT_EQ(r, UV_EINVAL);
+
+  {
+    const uv_timespec64_t ts = { 0, 0 };
+    r = uv_fs_utime_ts(NULL, NULL, NULL, ts, ts, NULL);
+    ASSERT_EQ(r, UV_EINVAL);
+
+    r = uv_fs_futime_ts(NULL, NULL, 0, ts, ts, NULL);
+    ASSERT_EQ(r, UV_EINVAL);
+
+    r = uv_fs_lutime_ts(NULL, NULL, NULL, ts, ts, NULL);
+    ASSERT_EQ(r, UV_EINVAL);
+  }
 
   r = uv_fs_statfs(NULL, NULL, NULL, NULL);
   ASSERT_EQ(r, UV_EINVAL);
