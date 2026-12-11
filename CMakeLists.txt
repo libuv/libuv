@@ -25,7 +25,9 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 
-option(LIBUV_BUILD_SHARED "Build shared lib" ON)
+get_property(uv__shared_default GLOBAL PROPERTY TARGET_SUPPORTS_SHARED_LIBS)
+
+option(LIBUV_BUILD_SHARED "Build shared lib" ${uv__shared_default})
 
 # Only works if the downstream project's CMakeLists.txt includes the kernel
 # before libuv. Seems like a safe assumption and worth a shot.
@@ -883,6 +885,12 @@ else()
 endif()
 
 add_library(libuv::libuv ALIAS ${LIB_SELECTED})
+
+# Lets downstream projects link against `uv` regardless of whether the shared
+# library is built.
+if(NOT LIBUV_BUILD_SHARED)
+  add_library(uv ALIAS uv_a)
+endif()
 
 message(STATUS "summary of build options:
     Install prefix:  ${CMAKE_INSTALL_PREFIX}
