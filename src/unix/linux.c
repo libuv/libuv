@@ -2361,6 +2361,7 @@ static int uv__get_cgroupv2_constrained_cpu(const char* cgroup,
   char quota_buf[16];
   char* last_slash;
   int cgroup_size;
+  long long cur_quota;
   long long limit;
   long long min_quota;
   long long period;
@@ -2416,11 +2417,11 @@ static int uv__get_cgroupv2_constrained_cpu(const char* cgroup,
     if (period == 0)
       goto next;
 
-    *quota = limit / period;
-    if (*quota == 0)
-        *quota = 1;
-    if (*quota < min_quota)
-      min_quota = *quota;
+    cur_quota = limit / period;
+    if (cur_quota == 0)
+      cur_quota = 1;
+    if (cur_quota < min_quota)
+      min_quota = cur_quota;
 
 next:
     /* Move up one level in the cgroup hierarchy by trimming the last path.
