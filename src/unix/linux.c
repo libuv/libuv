@@ -1853,18 +1853,20 @@ int uv_cpu_info(uv_cpu_info_t** ci, int* count) {
     if (n != 7)
       break;
 
+    if (cpu < ARRAY_SIZE(*cpus)) {
+      (*cpus)[cpu] = t;
+
+      bitmap[cpu >> 3] |= 1 << (cpu & 7);
+
+      if (cpu >= maxcpu)
+        maxcpu = cpu + 1;
+    }
+
+    /* A cpu line may end at EOF without a trailing newline; that just ends
+     * the data and must not abort the process (cf. the empty-file case
+     * handled above, #5413). */
     if (NULL == fgets(buf, sizeof(buf), fp))
-      abort();
-
-    if (cpu >= ARRAY_SIZE(*cpus))
-      continue;
-
-    (*cpus)[cpu] = t;
-
-    bitmap[cpu >> 3] |= 1 << (cpu & 7);
-
-    if (cpu >= maxcpu)
-      maxcpu = cpu + 1;
+      break;
   }
 
   fclose(fp);
@@ -1947,8 +1949,10 @@ nocpuinfo:
     if (fp == NULL)
       continue;
 
+    /* Unparsable contents: leave the frequency at 0 rather than aborting
+     * the process. */
     if (1 != fscanf(fp, "%llu", &(*cpus)[cpu].freq))
-      abort();
+      (*cpus)[cpu].freq = 0;
     fclose(fp);
     fp = NULL;
   }

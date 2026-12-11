@@ -322,6 +322,8 @@ TEST_DECLARE   (process_title)
 TEST_DECLARE   (process_title_big_argv)
 TEST_DECLARE   (process_title_threadsafe)
 TEST_DECLARE   (cwd_and_chdir)
+TEST_DECLARE   (cpu_info_proc_stat_no_trailing_newline)
+TEST_DECLARE   (cpu_info_cpufreq_unparsable)
 TEST_DECLARE   (get_memory)
 TEST_DECLARE   (get_passwd)
 #ifdef _WIN32
@@ -1047,6 +1049,9 @@ TASK_LIST_START
   TEST_ENTRY  (process_title_threadsafe)
 
   TEST_ENTRY  (cwd_and_chdir)
+
+  TEST_ENTRY  (cpu_info_proc_stat_no_trailing_newline)
+  TEST_ENTRY  (cpu_info_cpufreq_unparsable)
 
   TEST_ENTRY  (get_memory)
 
