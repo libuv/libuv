@@ -363,35 +363,7 @@ int uv_if_indextoname(unsigned int ifindex, char* buffer, size_t* size) {
   return UV_ENOTSUP;
 }
 
-int uv_inet_ntop(int af, const void* src, char* dst, size_t size) {
-  return UV_ENOTSUP;
-}
-
-int uv_inet_pton(int af, const char* src, void* dst) {
-  return UV_ENOTSUP;
-}
-
 int uv_interface_addresses(uv_interface_address_t** addresses, int* count) {
-  return UV_ENOTSUP;
-}
-
-int uv_ip4_addr(const char* ip, int port, uv_sockaddr_in_t* addr) {
-  return UV_ENOTSUP;
-}
-
-int uv_ip4_name(const uv_sockaddr_in_t* src, char* dst, size_t size) {
-  return UV_ENOTSUP;
-}
-
-int uv_ip6_addr(const char* ip, int port, uv_sockaddr_in6_t* addr) {
-  return UV_ENOTSUP;
-}
-
-int uv_ip6_name(const uv_sockaddr_in6_t* src, char* dst, size_t size) {
-  return UV_ENOTSUP;
-}
-
-int uv_ip_name(const uv_sockaddr_t* src, char* dst, size_t size) {
   return UV_ENOTSUP;
 }
 
@@ -720,6 +692,9 @@ int uv_tty_set_mode(uv_tty_t*, uv_tty_mode_t mode) {
 void uv_tty_set_vterm_state(uv_tty_vtermstate_t state) {
 }
 
+/* src/rtos/freertos-udp.c implements these when FreeRTOS-Plus-TCP is available. */
+#ifndef UV__FREERTOS_PLUS_TCP
+
 int uv_udp_bind(uv_udp_t* handle, const uv_sockaddr_t* addr,
                 unsigned int flags) {
   return UV_ENOTSUP;
@@ -774,6 +749,22 @@ int uv_udp_set_broadcast(uv_udp_t* handle, int on) {
   return UV_ENOTSUP;
 }
 
+int uv_udp_try_send(uv_udp_t* handle, const uv_buf_t bufs[],
+                    unsigned int nbufs, const uv_sockaddr_t* addr) {
+  return UV_ENOTSUP;
+}
+
+int uv_udp_try_send2(uv_udp_t* handle, unsigned int count, uv_buf_t* bufs[],
+                     unsigned int nbufs[], uv_sockaddr_t* addrs[],
+                     unsigned int flags) {
+  return UV_ENOTSUP;
+}
+
+#endif  /* UV__FREERTOS_PLUS_TCP */
+
+/* FreeRTOS-Plus-TCP has no per-socket TTL, no multicast group membership
+ * (no IGMP or MLD) and no recvmmsg().
+ */
 int uv_udp_set_membership(uv_udp_t* handle, const char* multicast_addr,
                           const char* interface_addr,
                           uv_membership membership) {
@@ -801,17 +792,6 @@ int uv_udp_set_source_membership(uv_udp_t* handle, const char* multicast_addr,
 }
 
 int uv_udp_set_ttl(uv_udp_t* handle, int ttl) {
-  return UV_ENOTSUP;
-}
-
-int uv_udp_try_send(uv_udp_t* handle, const uv_buf_t bufs[],
-                    unsigned int nbufs, const uv_sockaddr_t* addr) {
-  return UV_ENOTSUP;
-}
-
-int uv_udp_try_send2(uv_udp_t* handle, unsigned int count, uv_buf_t* bufs[],
-                     unsigned int nbufs[], uv_sockaddr_t* addrs[],
-                     unsigned int flags) {
   return UV_ENOTSUP;
 }
 

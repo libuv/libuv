@@ -476,6 +476,7 @@ if(LIBUV_BUILD_FOR_FREERTOS)
   set(uv_sources
       src/alloc.c
       src/idna.c
+      src/inet.c
       src/rtos/freertos.c
       src/rtos/freertos-stubs.c
       src/strscpy.c
@@ -485,6 +486,13 @@ if(LIBUV_BUILD_FOR_FREERTOS)
       src/version.c)
   set(uv_defines)  # drop _GNU_SOURCE, _FILE_OFFSET_BITS etc.
   set(uv_libraries freertos_kernel)
+  # Same caveat as freertos_kernel: the downstream project has to include
+  # FreeRTOS-Plus-TCP before libuv.
+  if(TARGET freertos_plus_tcp)
+    list(APPEND uv_sources src/rtos/freertos-udp.c)
+    list(APPEND uv_defines UV__FREERTOS_PLUS_TCP=1)
+    list(APPEND uv_libraries freertos_plus_tcp)
+  endif()
 endif()
 
 if(LIBUV_BUILD_SHARED)
