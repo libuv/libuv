@@ -1298,11 +1298,14 @@ static void uv__stream_connect(uv_stream_t* stream) {
     }
 
     /* SO_ERROR is also zero while the connect is still in progress. That
-     * happens when we get here because of uv__io_feed() (e.g. from uv_cancel()
-     * or uv_shutdown()) rather than because the socket became writable.
-     * Ask the kernel if the socket is really ready before reporting success.
+     * happens when we get here because of uv__io_feed() from a cancelled write
+     * or from uv_shutdown() rather than because the socket became writable.
+     * In those cases, ask the kernel if the socket is really ready before
+     * reporting success.
      */
-    if (error == 0) {
+    if (error == 0 &&
+        (!uv__queue_empty(&stream->write_completed_queue) ||
+         uv__is_stream_shutting(stream))) {
       pfd.fd = uv__stream_fd(stream);
       pfd.events = POLLOUT;
       pfd.revents = 0;
