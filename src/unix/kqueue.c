@@ -608,10 +608,10 @@ int uv_fs_event_start(uv_fs_event_t* handle,
 
   if (0 == atomic_load_explicit(&uv__has_forked_with_cfrunloop,
                                 memory_order_relaxed)) {
+    r = uv__fsevents_init(handle, fd);
     /* The fallback fd is no longer needed */
     uv__close_nocheckstdio(fd);
     handle->event_watcher.fd = -1;
-    r = uv__fsevents_init(handle);
     if (r == 0) {
       uv__handle_start(handle);
     } else {
