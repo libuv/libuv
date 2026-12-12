@@ -597,6 +597,55 @@ TEST_IMPL(fs_event_watch_dir_firmlink) {
   ASSERT_EQ(1, fs_event_cb_called);
   return 0;
 }
+
+
+TEST_IMPL(fs_event_watch_dir_long_path) {
+  char path[PATH_MAX];
+  uv_fs_t temp;
+  uv_fs_t resolved;
+  uv_loop_t loop;
+  size_t base;
+  size_t len;
+  size_t n;
+  int i;
+  int r;
+
+  /* Leave room for the path, but not the boot data mount prefix. */
+  ASSERT_OK(uv_fs_mkdtemp(NULL, &temp, "/tmp/watch_long_XXXXXX", NULL));
+  ASSERT_OK(uv_fs_realpath(NULL, &resolved, temp.path, NULL));
+  base = strlen(resolved.ptr);
+  ASSERT_LT(base, sizeof(path) / 2);
+  memcpy(path, resolved.ptr, base + 1);
+  uv_fs_req_cleanup(&resolved);
+
+  /* Five components keep each name below NAME_MAX. */
+  n = (sizeof(path) - 1 - base) / 5;
+  len = base;
+  for (i = 0; i < 5; i++) {
+    path[len] = '/';
+    memset(path + len + 1, 'a', n - 1);
+    len += n;
+    path[len] = '\0';
+    create_dir(path);
+  }
+
+  ASSERT_OK(uv_loop_init(&loop));
+  ASSERT_OK(uv_fs_event_init(&loop, &fs_event));
+  r = uv_fs_event_start(&fs_event, fail_cb, path, 0);
+  uv_close((uv_handle_t*) &fs_event, NULL);
+  ASSERT_OK(uv_run(&loop, UV_RUN_DEFAULT));
+  ASSERT_OK(uv_loop_close(&loop));
+
+  while (len > base) {
+    ASSERT_OK(delete_dir(path));
+    len -= n;
+    path[len] = '\0';
+  }
+  ASSERT_OK(delete_dir(temp.path));
+  uv_fs_req_cleanup(&temp);
+  ASSERT_OK(r);
+  return 0;
+}
 #endif
 
 

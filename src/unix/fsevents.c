@@ -800,8 +800,12 @@ int uv__fsevents_init(uv_fs_event_t* handle, int fd) {
   /* FSEvents uses the path without firmlinks, relative to the boot data
    * volume. This includes external volumes mounted under /Volumes.
    * F_GETPATH would also follow firmlinks on the external volume. */
-  if (fcntl(fd, F_GETPATH_NOFIRMLINK, buf) == -1)
-    return UV__ERR(errno);
+  if (fcntl(fd, F_GETPATH_NOFIRMLINK, buf) == -1) {
+    /* The boot data mount prefix can push an otherwise valid path past
+     * PATH_MAX. Retry with the shorter spelling so the watch can start. */
+    if (errno != ENOSPC || fcntl(fd, F_GETPATH, buf) == -1)
+      return UV__ERR(errno);
+  }
   path = buf;
   if (strncmp(path, prefix, sizeof(prefix) - 1) == 0)
     path += sizeof(prefix) - 2;  /* Keep the leading slash. */
