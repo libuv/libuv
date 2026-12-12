@@ -1354,6 +1354,77 @@ TEST_IMPL(fs_event_watch_file_exclusively_locked) {
   MAKE_VALGRIND_HAPPY(loop);
   return 0;
 }
+
+static int fs_event_smb_cb_called;
+
+static void fs_event_cb_smb(uv_fs_event_t* handle,
+                            const char* filename,
+                            int events,
+                            int status) {
+  ASSERT_OK(status);
+  fs_event_smb_cb_called++;
+  uv_close((uv_handle_t*) handle, close_cb);
+}
+
+static void timer_cb_smb(uv_timer_t* handle) {
+  if (fs_event_smb_cb_called == 2)
+    uv_close((uv_handle_t*) handle, close_cb);
+  else
+    touch_file("watch_file_smb");
+}
+
+TEST_IMPL(fs_event_watch_smb_loopback) {
+  /* On a volume whose label is longer than 3 characters, the first
+   * ReadDirectoryChangesW() completion over SMB used to fail with
+   * ERROR_MORE_DATA. Reach the current directory through the
+   * administrative share to get there over SMB.
+   */
+  uv_fs_event_t watchers[2];
+  uv_loop_t* loop;
+  char cwd[1024];
+  char dir[1100];
+  char file[1200];
+  char label[MAX_PATH + 1];
+  char root[] = "?:\\";
+  size_t size;
+
+  size = sizeof(cwd);
+  ASSERT_OK(uv_cwd(cwd, &size));
+  if (size < 3 || cwd[1] != ':' || cwd[2] != '\\')
+    RETURN_SKIP("Current directory is not on a drive letter.");
+
+  root[0] = cwd[0];
+  if (!GetVolumeInformationA(root, label, sizeof(label),
+                             NULL, NULL, NULL, NULL, 0) ||
+      strlen(label) <= 3)
+    RETURN_SKIP("Needs a volume label longer than 3 characters.");
+
+  snprintf(dir, sizeof(dir), "\\\\localhost\\%c$%s", cwd[0], cwd + 2);
+  snprintf(file, sizeof(file), "%s\\watch_file_smb", dir);
+
+  create_file("watch_file_smb");
+  if (GetFileAttributesA(file) == INVALID_FILE_ATTRIBUTES) {
+    delete_file("watch_file_smb");
+    RETURN_SKIP("Administrative share is not reachable.");
+  }
+
+  loop = uv_default_loop();
+  ASSERT_OK(uv_fs_event_init(loop, watchers + 0));
+  ASSERT_OK(uv_fs_event_start(watchers + 0, fs_event_cb_smb, file, 0));
+  ASSERT_OK(uv_fs_event_init(loop, watchers + 1));
+  ASSERT_OK(uv_fs_event_start(watchers + 1, fs_event_cb_smb, dir, 0));
+  ASSERT_OK(uv_timer_init(loop, &timer));
+  ASSERT_OK(uv_timer_start(&timer, timer_cb_smb, 100, 100));
+
+  ASSERT_OK(uv_run(loop, UV_RUN_DEFAULT));
+  ASSERT_EQ(2, fs_event_smb_cb_called);
+  ASSERT_EQ(3, close_cb_called);
+
+  delete_file("watch_file_smb");
+
+  MAKE_VALGRIND_HAPPY(loop);
+  return 0;
+}
 #endif  /* _WIN32 */
 
 TEST_IMPL(fs_event_no_callback_after_close) {
