@@ -26,7 +26,7 @@
 /* iOS (currently) doesn't provide the FSEvents-API (nor CoreServices) */
 /* macOS prior to 10.7 doesn't provide the full FSEvents API so use kqueue */
 
-int uv__fsevents_init(uv_fs_event_t* handle) {
+int uv__fsevents_init(uv_fs_event_t* handle, int fd) {
   return 0;
 }
 
@@ -45,6 +45,7 @@ void uv__fsevents_loop_delete(uv_loop_t* loop) {
 
 #include <dlfcn.h>
 #include <assert.h>
+#include <fcntl.h>
 #include <stdlib.h>
 #include <pthread.h>
 
@@ -785,8 +786,10 @@ int uv__cf_loop_signal(uv_loop_t* loop,
 
 
 /* Runs in UV loop to initialize handle */
-int uv__fsevents_init(uv_fs_event_t* handle) {
-  char* buf;
+int uv__fsevents_init(uv_fs_event_t* handle, int fd) {
+  static const char prefix[] = "/System/Volumes/Data/";
+  char buf[PATH_MAX];
+  const char* path;
   int err;
   uv__cf_loop_state_t* state;
 
@@ -794,12 +797,15 @@ int uv__fsevents_init(uv_fs_event_t* handle) {
   if (err)
     return err;
 
-  /* Get absolute path to file */
-  buf = realpath(handle->path, NULL);
-  if (buf == NULL)
+  /* FSEvents uses the path without firmlinks, relative to the boot data
+   * volume. This includes external volumes mounted under /Volumes.
+   * F_GETPATH would also follow firmlinks on the external volume. */
+  if (fcntl(fd, F_GETPATH_NOFIRMLINK, buf) == -1)
     return UV__ERR(errno);
-  handle->realpath = uv__strdup(buf);
-  free(buf); /* _Not_ uv__free. */
+  path = buf;
+  if (strncmp(path, prefix, sizeof(prefix) - 1) == 0)
+    path += sizeof(prefix) - 2;  /* Keep the leading slash. */
+  handle->realpath = uv__strdup(path);
   if (handle->realpath == NULL)
     return UV_ENOMEM;
   handle->realpath_len = strlen(handle->realpath);
