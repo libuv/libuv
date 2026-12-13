@@ -33,8 +33,11 @@ typedef struct uv_buf_t {
   unsigned int len;
 } uv_buf_t;
 
+/* So we don't need FreeRTOS_Sockets.h and FreeRTOSIPConfig.h. */
+struct xSOCKET;
+
 typedef int uv_file;
-typedef int uv_os_sock_t;
+typedef struct xSOCKET* uv_os_sock_t;
 typedef int uv_os_fd_t;
 typedef int uv_pid_t;
 typedef int uv_gid_t;
@@ -104,23 +107,43 @@ struct uv_key_s {
 struct uv_addrinfo_s {
 };
 
+/* Same values as FREERTOS_AF_INET and FREERTOS_AF_INET6, and Linux. */
+#ifndef AF_UNSPEC
+# define AF_UNSPEC 0
+#endif
+#ifndef AF_INET
+# define AF_INET 2
+#endif
+#ifndef AF_INET6
+# define AF_INET6 10
+#endif
+
+/* BSD socket address layouts. Ports and addresses are in network byte order,
+ * like they are on other platforms. Libuv converts them to and from
+ * struct freertos_sockaddr internally.
+ */
 struct uv_sockaddr_s {
   unsigned short sa_family;
+  char sa_data[14];
 };
 
 struct uv_sockaddr_in_s {
   unsigned short sin_family;
   unsigned short sin_port;
   struct {
-    unsigned long s_addr;
+    uint32_t s_addr;
   } sin_addr;
+  unsigned char sin_zero[8];
 };
 
 struct uv_sockaddr_in6_s {
   unsigned short sin6_family;
   unsigned short sin6_port;
-  unsigned short sin6_scope_id;
-  unsigned long sin6_addr;
+  uint32_t sin6_flowinfo;
+  struct {
+    unsigned char s6_addr[16];
+  } sin6_addr;
+  uint32_t sin6_scope_id;
 };
 
 #define UV_CONNECT_PRIVATE_FIELDS
@@ -139,8 +162,6 @@ struct uv_sockaddr_in6_s {
 #define UV_SIGNAL_PRIVATE_FIELDS
 #define UV_TCP_PRIVATE_FIELDS
 #define UV_TTY_PRIVATE_FIELDS
-#define UV_UDP_PRIVATE_FIELDS
-#define UV_UDP_SEND_PRIVATE_FIELDS
 #define UV_WORK_PRIVATE_FIELDS
 #define UV_WRITE_PRIVATE_FIELDS
 #define UV_STREAM_PRIVATE_FIELDS
@@ -158,9 +179,33 @@ struct uv_sockaddr_in6_s {
   uv_handle_t* next_closing;                                                  \
   int flags;                                                                  \
 
+#define UV_UDP_PRIVATE_FIELDS                                                 \
+  uv_os_sock_t socket;                                                        \
+  uv_alloc_cb alloc_cb;                                                       \
+  uv_udp_recv_cb recv_cb;                                                     \
+  struct uv__queue queue;                                                     \
+  struct uv__queue pending_queue;                                             \
+  struct uv__queue write_queue;                                               \
+  struct uv__queue write_completed_queue;                                     \
+  struct uv_sockaddr_in6_s peer;                                              \
+
+#define UV_UDP_SEND_PRIVATE_FIELDS                                            \
+  struct uv__queue queue;                                                     \
+  struct uv_sockaddr_in6_s addr;                                              \
+  unsigned int nbufs;                                                         \
+  uv_buf_t* bufs;                                                             \
+  long status;                                                                \
+  uv_buf_t bufsml[4];                                                         \
+
 #define UV_IDLE_PRIVATE_FIELDS                                                \
   uv_idle_cb idle_cb;                                                         \
   struct uv__queue queue;                                                     \
+
+#if configSUPPORT_STATIC_ALLOCATION == 1
+# define UV_LOOP_WAKEUP_BUF StaticSemaphore_t wakeup_buf;
+#else
+# define UV_LOOP_WAKEUP_BUF
+#endif
 
 #define UV_LOOP_PRIVATE_FIELDS                                                \
   uv_handle_t* closing_handles;                                               \
@@ -175,7 +220,9 @@ struct uv_sockaddr_in6_s {
   } timer_heap;                                                               \
   uint64_t timer_counter;                                                     \
   uint64_t time;                                                              \
-  TaskHandle_t current_task;                                                  \
+  struct uv__queue udp_handles;                                               \
+  SemaphoreHandle_t wakeup;                                                   \
+  UV_LOOP_WAKEUP_BUF                                                          \
 
 #define UV_PREPARE_PRIVATE_FIELDS                                             \
   uv_prepare_cb prepare_cb;                                                   \

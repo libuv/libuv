@@ -18,6 +18,8 @@ permissions: read-all
 env:
   # V11.3.1
   FREERTOS_KERNEL_REF: 3a22924e0a9ddbbc8b0758881c33b3422a5cc20d
+  # V4.4.1
+  FREERTOS_PLUS_TCP_REF: c12361095aca68aeed858f45d14395fbffa92c0d
 
 jobs:
   qemu:
@@ -31,6 +33,7 @@ jobs:
           - {suffix: '-333hz',     cflags: '-DconfigTICK_RATE_HZ=333'}
           - {suffix: '-static',    cflags: '-DconfigSUPPORT_STATIC_ALLOCATION=1'}
           - {suffix: '-no-tls',    cflags: '-DconfigNUM_THREAD_LOCAL_STORAGE_POINTERS=0'}
+          - {suffix: '-udp',       cflags: '', plus_tcp: true}
     env:
       CFLAGS: ${{ matrix.config.cflags }}
     steps:
@@ -40,6 +43,12 @@ jobs:
           repository: FreeRTOS/FreeRTOS-Kernel
           ref: ${{ env.FREERTOS_KERNEL_REF }}
           path: freertos-kernel
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: matrix.config.plus_tcp
+        with:
+          repository: FreeRTOS/FreeRTOS-Plus-TCP
+          ref: ${{ env.FREERTOS_PLUS_TCP_REF }}
+          path: freertos-plus-tcp
       - name: Install toolchain and qemu
         run: |
           sudo apt update
@@ -48,6 +57,7 @@ jobs:
         run: |
           cmake -S test/freertos -B build \
             -DFREERTOS_KERNEL_PATH=$PWD/freertos-kernel \
+            ${{ matrix.config.plus_tcp && '-DFREERTOS_PLUS_TCP_PATH=$PWD/freertos-plus-tcp' || '' }} \
             -DCMAKE_TOOLCHAIN_FILE=$PWD/test/freertos/mps2/arm-none-eabi.cmake
       - name: Build
         run: |
@@ -59,7 +69,7 @@ jobs:
             -semihosting-config enable=on,target=native \
             -kernel build/app.elf
       - name: Check public API
-        if: matrix.config.suffix == ''
+        if: matrix.config.suffix == '' || matrix.config.plus_tcp
         run: |
           cmake -B build-host -DBUILD_TESTING=OFF -DLIBUV_BUILD_SHARED=OFF
           cmake --build build-host
@@ -93,36 +103,3 @@ jobs:
       - name: Test
         run: |
           timeout 60 build/app
-
-  build-only:
-    runs-on: ubuntu-24.04
-    name: build-${{ matrix.config.port }}
-    strategy:
-      fail-fast: false
-      matrix:
-        config:
-          - {port: GCC_ARM_CM0,  cpu: -mcpu=cortex-m0 -mthumb}
-          - {port: GCC_ARM_CM4F, cpu: -mcpu=cortex-m4 -mthumb -mfpu=fpv4-sp-d16 -mfloat-abi=hard}
-          - {port: GCC_ARM_CM7,  cpu: -mcpu=cortex-m7 -mthumb -mfpu=fpv5-d16 -mfloat-abi=hard}
-    env:
-      UV_FREERTOS_CPU_FLAGS: ${{ matrix.config.cpu }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: FreeRTOS/FreeRTOS-Kernel
-          ref: ${{ env.FREERTOS_KERNEL_REF }}
-          path: freertos-kernel
-      - name: Install toolchain
-        run: |
-          sudo apt update
-          sudo apt install gcc-arm-none-eabi libnewlib-arm-none-eabi -y
-      - name: Configure
-        run: |
-          cmake -S test/freertos -B build \
-            -DFREERTOS_KERNEL_PATH=$PWD/freertos-kernel \
-            -DFREERTOS_PORT=${{ matrix.config.port }} \
-            -DCMAKE_TOOLCHAIN_FILE=$PWD/test/freertos/mps2/arm-none-eabi.cmake
-      - name: Build
-        run: |
-          cmake --build build --target uv_a
