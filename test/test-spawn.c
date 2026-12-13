@@ -2005,10 +2005,45 @@ TEST_IMPL(spawn_auto_unref) {
 }
 
 
+#ifdef _WIN32
+/* Whether `child` holds, at handle value `value`, the same kernel object as
+ * our `handle`. Handle values index a per-process table, so merely testing
+ * `value` inside the child would also find whatever unrelated handle the
+ * child happens to have at that number.
+ */
+static int child_has_handle(HANDLE child, HANDLE value, HANDLE handle) {
+  union {
+    FARPROC proc;
+    sCompareObjectHandles pCompareObjectHandles;  /* Windows >= 10 */
+  } u;
+  HANDLE copy;
+  BOOL same;
+
+  u.proc = GetProcAddress(GetModuleHandleW(L"kernelbase.dll"),
+                          "CompareObjectHandles");
+  ASSERT_NOT_NULL(u.proc);
+
+  /* Failure means nothing (or nothing duplicable, so not our file) is at
+   * that value in the child.
+   */
+  if (!DuplicateHandle(child, value, GetCurrentProcess(), &copy,
+                       0, FALSE, DUPLICATE_SAME_ACCESS))
+    return 0;
+
+  same = u.pCompareObjectHandles(copy, handle);
+  ASSERT_NE(0, CloseHandle(copy));
+  return same ? 1 : 0;
+}
+#endif
+
+
 TEST_IMPL(spawn_fs_open) {
   int r;
   uv_os_fd_t fd;
   uv_os_fd_t dup_fd;
+#ifdef _WIN32
+  HANDLE remote;
+#endif
   uv_fs_t fs_req;
   uv_pipe_t in;
   uv_write_t write_req;
@@ -2046,6 +2081,22 @@ TEST_IMPL(spawn_fs_open) {
 #endif
 
   ASSERT_OK(uv_spawn(uv_default_loop(), &process, &options));
+
+#ifdef _WIN32
+  /* The child blocks reading stdin until the writes below, so it is still
+   * alive to be inspected. Neither handle may have been inherited.
+   */
+  ASSERT_OK(child_has_handle(process.process_handle, fd, fd));
+  ASSERT_OK(child_has_handle(process.process_handle, dup_fd, fd));
+
+  /* And the check does find the file when the child does hold it. */
+  ASSERT_NE(0, DuplicateHandle(GetCurrentProcess(), fd,
+                               process.process_handle, &remote,
+                               0, FALSE, DUPLICATE_SAME_ACCESS));
+  ASSERT_EQ(1, child_has_handle(process.process_handle, remote, fd));
+  ASSERT_NE(0, DuplicateHandle(process.process_handle, remote,
+                               NULL, NULL, 0, FALSE, DUPLICATE_CLOSE_SOURCE));
+#endif
 
   buf = uv_buf_init((char*) &fd, sizeof(fd));
   ASSERT_OK(uv_write(&write_req,
