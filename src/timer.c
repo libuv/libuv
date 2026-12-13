@@ -113,11 +113,12 @@ int uv_timer_again(uv_timer_t* handle) {
   if (handle->timer_cb == NULL)
     return UV_EINVAL;
 
-  if (handle->repeat)
+  if (handle->repeat) {
     return uv_timer_start(handle,
                           handle->timer_cb,
                           handle->repeat,
                           handle->repeat);
+  }
 
   return 0;
 }
