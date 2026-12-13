@@ -907,6 +907,11 @@ void fs__read(uv_fs_t* req) {
                       &incremental_bytes,
                       overlapped_ptr);
     bytes += incremental_bytes;
+    /* Stop after a short read, like readv(2). Reading into the next buffer
+     * would leave a hole in this one, and on a pipe it would block until
+     * more data arrives. */
+    if (incremental_bytes < req->fs.info.bufs[index].len)
+      break;
     ++index;
   } while (result && index < req->fs.info.nbufs);
 

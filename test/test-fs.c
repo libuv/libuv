@@ -3777,6 +3777,55 @@ TEST_FS_IMPL(fs_read_file_eof) {
 }
 
 
+static void fs_read_bufs_pipe_writer(void* arg) {
+  uv_fs_t req;
+  uv_buf_t wbuf;
+
+  /* Write more data after the reader has drained the pipe. */
+  uv_sleep(100);
+  wbuf = uv_buf_init("XYZ", 3);
+  ASSERT_EQ(3, uv_fs_write(NULL, &req, *(uv_file*) arg, &wbuf, 1, -1, NULL));
+  uv_fs_req_cleanup(&req);
+}
+
+TEST_IMPL(fs_read_bufs_pipe) {
+  uv_thread_t tid;
+  uv_buf_t bufs[2];
+  uv_file fds[2];
+  char scratch[8];
+  int r;
+
+  ASSERT_OK(uv_pipe(fds, 0, 0));
+
+  iov = uv_buf_init("abc", 3);
+  ASSERT_EQ(3, uv_fs_write(NULL, &write_req, fds[1], &iov, 1, -1, NULL));
+  uv_fs_req_cleanup(&write_req);
+
+  ASSERT_OK(uv_thread_create(&tid, fs_read_bufs_pipe_writer, &fds[1]));
+
+  /* A short read into bufs[0] must not be followed by a read into bufs[1],
+   * which would leave a hole in bufs[0] and block until more data arrives.
+   * Like readv(2), the first r bytes must be the start of the stream. */
+  memset(scratch, 0, sizeof(scratch));
+  bufs[0] = uv_buf_init(scratch, 4);
+  bufs[1] = uv_buf_init(scratch + 4, 4);
+  r = uv_fs_read(NULL, &read_req, fds[0], bufs, 2, -1, NULL);
+  uv_fs_req_cleanup(&read_req);
+  ASSERT_GT(r, 0);
+  ASSERT_LE(r, 6);
+  ASSERT_OK(memcmp(scratch, "abcXYZ", r));
+
+  ASSERT_OK(uv_thread_join(&tid));
+  ASSERT_OK(uv_fs_close(NULL, &close_req, fds[0], NULL));
+  uv_fs_req_cleanup(&close_req);
+  ASSERT_OK(uv_fs_close(NULL, &close_req, fds[1], NULL));
+  uv_fs_req_cleanup(&close_req);
+
+  MAKE_VALGRIND_HAPPY(uv_default_loop());
+  return 0;
+}
+
+
 static void fs_write_multiple_bufs(int add_flags) {
   uv_buf_t iovs[2];
   int r;
