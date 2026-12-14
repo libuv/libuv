@@ -242,7 +242,7 @@ if(WIN32)
        src/win/util.c
        src/win/winapi.c
        src/win/winsock.c)
-  list(APPEND uv_test_libraries ws2_32)
+  list(APPEND uv_test_libraries ws2_32 advapi32)
   list(APPEND uv_test_sources src/win/snprintf.c test/runner-win.c)
 else()
   list(APPEND uv_defines _FILE_OFFSET_BITS=64 _LARGEFILE_SOURCE)
