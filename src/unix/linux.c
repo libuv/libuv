@@ -1803,7 +1803,6 @@ int uv_cpu_info(uv_cpu_info_t** ci, int* count) {
   };
   FILE* fp;
   const char* p;
-  int found;
   int err;
   int n;
   unsigned i;
@@ -1905,11 +1904,12 @@ parts:
       n = (int) strcspn(p, "\n");
     }
 
-    found = 0;
-    for (model = models; !found && model < ARRAY_END(models); model++)
-      found = !strncmp(p, *model, strlen(*model));
+    /* Stop at this model's slot or at the first free slot. */
+    for (model = models; model < ARRAY_END(models); model++)
+      if (**model == '\0' || !strncmp(p, *model, strlen(*model)))
+        break;
 
-    if (!found)
+    if (model == ARRAY_END(models))
       goto next;
 
     if (**model == '\0')
