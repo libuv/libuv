@@ -83,9 +83,6 @@ void uv__poll_io(uv_loop_t* loop, uv__io_t* w, unsigned int events) {
 
 
 int uv_poll_init(uv_loop_t* loop, uv_poll_t* handle, int fd) {
-#if defined(__FreeBSD__) && defined(F_KINFO) && defined(KF_TYPE_KQUEUE)
-  struct kinfo_file kf;
-#endif
   int err;
 
   if (uv__fd_exists(loop, fd))
@@ -105,6 +102,7 @@ int uv_poll_init(uv_loop_t* loop, uv_poll_t* handle, int fd) {
 #if defined(__FreeBSD__) && defined(F_KINFO) && defined(KF_TYPE_KQUEUE)
     /* kevent() does not use O_NONBLOCK. */
     if (err == UV_ENOTTY) {
+      struct kinfo_file kf;
       kf.kf_structsize = sizeof(kf);
       if (fcntl(fd, F_KINFO, &kf) == 0 && kf.kf_type == KF_TYPE_KQUEUE)
         err = 0;
