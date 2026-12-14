@@ -854,6 +854,7 @@ void fs__read(uv_fs_t* req) {
   DWORD error;
   int result;
   unsigned int index;
+  ULONG pos;
   LARGE_INTEGER original_position;
   LARGE_INTEGER zero_offset;
   int restore_position;
@@ -887,10 +888,12 @@ void fs__read(uv_fs_t* req) {
   }
 
   index = 0;
+  pos = 0;
   bytes = 0;
   do {
     DWORD incremental_bytes;
     DWORD to_read;
+    uv_buf_t* buf;
 
     if (offset != -1) {
       offset_.QuadPart = offset + bytes;
@@ -898,21 +901,23 @@ void fs__read(uv_fs_t* req) {
       overlapped.OffsetHigh = offset_.HighPart;
     }
 
-    to_read = req->fs.info.bufs[index].len;
+    buf = &req->fs.info.bufs[index];
+    to_read = buf->len - pos;
     if (to_read > UV__IO_MAX_BYTES)
       to_read = UV__IO_MAX_BYTES;
     result = ReadFile(handle,
-                      req->fs.info.bufs[index].base,
+                      buf->base + pos,
                       to_read,
                       &incremental_bytes,
                       overlapped_ptr);
     bytes += incremental_bytes;
-    /* Stop after a short read, like readv(2). Reading into the next buffer
-     * would leave a hole in this one, and on a pipe it would block until
-     * more data arrives. */
-    if (incremental_bytes < req->fs.info.bufs[index].len)
-      break;
-    ++index;
+    if (incremental_bytes < to_read)
+      break;  /* Short read, same as readv(). */
+    pos += to_read;
+    if (pos == buf->len) {
+      pos = 0;
+      ++index;
+    }
   } while (result && index < req->fs.info.nbufs);
 
   if (restore_position)

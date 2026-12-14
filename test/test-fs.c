@@ -3781,7 +3781,7 @@ static void fs_read_bufs_pipe_writer(void* arg) {
   uv_fs_t req;
   uv_buf_t wbuf;
 
-  /* Write more data after the reader has drained the pipe. */
+  /* Arrives after the reader got "abc". */
   uv_sleep(100);
   wbuf = uv_buf_init("XYZ", 3);
   ASSERT_EQ(3, uv_fs_write(NULL, &req, *(uv_file*) arg, &wbuf, 1, -1, NULL));
@@ -3803,9 +3803,7 @@ TEST_IMPL(fs_read_bufs_pipe) {
 
   ASSERT_OK(uv_thread_create(&tid, fs_read_bufs_pipe_writer, &fds[1]));
 
-  /* A short read into bufs[0] must not be followed by a read into bufs[1],
-   * which would leave a hole in bufs[0] and block until more data arrives.
-   * Like readv(2), the first r bytes must be the start of the stream. */
+  /* Should return after the short read into bufs[0]. */
   memset(scratch, 0, sizeof(scratch));
   bufs[0] = uv_buf_init(scratch, 4);
   bufs[1] = uv_buf_init(scratch + 4, 4);
