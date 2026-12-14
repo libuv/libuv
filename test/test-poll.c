@@ -709,19 +709,44 @@ TEST_IMPL(poll_nested_epoll) {
 
 
 #ifdef UV_HAVE_KQUEUE
+static void poll_nested_kqueue_cb(uv_poll_t* handle, int status, int events) {
+  int* called;
+
+  ASSERT_OK(status);
+  ASSERT_EQ(events, UV_READABLE);
+  called = handle->data;
+  (*called)++;
+}
+
+
 TEST_IMPL(poll_nested_kqueue) {
+  struct kevent ev;
   uv_poll_t poll_handle;
+  int pipe_fds[2];
+  int called;
   int fd;
 
   fd = kqueue();
   ASSERT_NE(fd, -1);
+  ASSERT_OK(pipe(pipe_fds));
 
   ASSERT_OK(uv_poll_init(uv_default_loop(), &poll_handle, fd));
-  ASSERT_OK(uv_poll_start(&poll_handle, UV_READABLE, (uv_poll_cb) abort));
+  called = 0;
+  poll_handle.data = &called;
+  ASSERT_OK(uv_poll_start(&poll_handle, UV_READABLE, poll_nested_kqueue_cb));
   ASSERT_NE(0, uv_run(uv_default_loop(), UV_RUN_NOWAIT));
+  ASSERT_EQ(called, 0);
+
+  EV_SET(&ev, pipe_fds[0], EVFILT_READ, EV_ADD, 0, 0, 0);
+  ASSERT_OK(kevent(fd, &ev, 1, NULL, 0, NULL));
+  ASSERT_EQ(write(pipe_fds[1], "x", 1), 1);
+  ASSERT_NE(0, uv_run(uv_default_loop(), UV_RUN_ONCE));
+  ASSERT_EQ(called, 1);
 
   uv_close((uv_handle_t*) &poll_handle, NULL);
   ASSERT_OK(uv_run(uv_default_loop(), UV_RUN_DEFAULT));
+  ASSERT_OK(close(pipe_fds[1]));
+  ASSERT_OK(close(pipe_fds[0]));
   ASSERT_OK(close(fd));
 
   MAKE_VALGRIND_HAPPY(uv_default_loop());

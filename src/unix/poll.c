@@ -25,6 +25,11 @@
 #include <unistd.h>
 #include <assert.h>
 
+#if defined(__FreeBSD__)
+# include <fcntl.h>
+# include <sys/user.h>
+#endif
+
 
 void uv__poll_io(uv_loop_t* loop, uv__io_t* w, unsigned int events) {
   uv_poll_t* handle;
@@ -78,6 +83,9 @@ void uv__poll_io(uv_loop_t* loop, uv__io_t* w, unsigned int events) {
 
 
 int uv_poll_init(uv_loop_t* loop, uv_poll_t* handle, int fd) {
+#if defined(__FreeBSD__) && defined(F_KINFO) && defined(KF_TYPE_KQUEUE)
+  struct kinfo_file kf;
+#endif
   int err;
 
   if (uv__fd_exists(loop, fd))
@@ -92,8 +100,17 @@ int uv_poll_init(uv_loop_t* loop, uv_poll_t* handle, int fd) {
    */
   err = uv__nonblock(fd, 1);
 #if UV__NONBLOCK_IS_IOCTL
-  if (err == UV_ENOTTY)
+  if (err == UV_ENOTTY) {
     err = uv__nonblock_fcntl(fd, 1);
+#if defined(__FreeBSD__) && defined(F_KINFO) && defined(KF_TYPE_KQUEUE)
+    /* kevent() does not use O_NONBLOCK. */
+    if (err == UV_ENOTTY) {
+      kf.kf_structsize = sizeof(kf);
+      if (fcntl(fd, F_KINFO, &kf) == 0 && kf.kf_type == KF_TYPE_KQUEUE)
+        err = 0;
+    }
+#endif
+  }
 #endif
 
   if (err)
