@@ -528,6 +528,42 @@ static int uv__spawn_netbsd_stackbase_fixed(void) {
 #endif
 
 
+#if defined(__DragonFly__)
+static int uv__spawn_set_posix_spawn_attrs(posix_spawnattr_t* attrs,
+                                           const uv_process_options_t* options);
+
+/* DragonFly's posix_spawn() resets signals 1 to _SIG_MAXSIG inclusive when
+ * POSIX_SPAWN_SETSIGDEF is set, but sigaction() rejects _SIG_MAXSIG itself,
+ * so the full set that libuv passes makes every spawn fail with EINVAL. The
+ * libc fix did not change __DragonFly_version, so try it: spawn an empty
+ * path with the attributes libuv uses. A fixed libc gets as far as exec and
+ * fails with ENOENT, a broken one fails before that with EINVAL.
+ */
+static int uv__spawn_dragonfly_sigdefault_works(void) {
+  uv_process_options_t options;
+  posix_spawnattr_t attrs;
+  char* args[] = { "", NULL };
+  pid_t pid;
+  int status;
+  int err;
+
+  memset(&options, 0, sizeof(options));
+  if (uv__spawn_set_posix_spawn_attrs(&attrs, &options))
+    return 0;
+
+  /* The child is created before the error is known, so reap it either way. */
+  pid = -1;
+  err = posix_spawn(&pid, "", NULL, &attrs, args, environ);
+  (void) posix_spawnattr_destroy(&attrs);
+
+  if (pid > 0)
+    while (waitpid(pid, &status, 0) == -1 && errno == EINTR);
+
+  return err == ENOENT;
+}
+#endif
+
+
 #if defined(__linux__) && !defined(__ANDROID__)
 static int uv__spawn_probe_clone_vm(void* arg) {
   (void) arg;
@@ -550,7 +586,9 @@ static void uv__spawn_init_posix_spawn(void) {
 #elif defined(__NetBSD__)
   posix_spawn_works = uv__spawn_netbsd_stackbase_fixed();
 #else
-#if !defined(__linux__) && !defined(_AIX) && !defined(__PASE__)
+#if defined(__DragonFly__)
+  posix_spawn_works = uv__spawn_dragonfly_sigdefault_works();
+#elif !defined(__linux__) && !defined(_AIX) && !defined(__PASE__)
   posix_spawn_works = 1;
 #elif !defined(__ANDROID__)
 #if defined(__linux__)
