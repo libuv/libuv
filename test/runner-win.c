@@ -42,11 +42,39 @@
 #endif
 
 
+/* Whether Windows Error Reporting is set up to write LocalDumps of crashes,
+ * as in CI. Read the native registry view, which is the one WER reads. */
+static int local_dumps_enabled(void) {
+  HKEY key;
+
+  if (RegOpenKeyExW(
+          HKEY_LOCAL_MACHINE,
+          L"SOFTWARE\\Microsoft\\Windows\\Windows Error Reporting\\LocalDumps",
+          0,
+          KEY_QUERY_VALUE | KEY_WOW64_64KEY,
+          &key) != ERROR_SUCCESS) {
+    return 0;
+  }
+  RegCloseKey(key);
+  return 1;
+}
+
+
 /* Do platform-specific initialization. */
 void platform_init(int argc, char **argv) {
-  /* Disable the "application crashed" popup. */
-  SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX |
-      SEM_NOOPENFILEERRORBOX);
+  UINT error_mode;
+
+  /* Disable the "application crashed" popup, which would stall every
+   * crashing test, unless WER is set up to write dumps of crashes instead.
+   * Note that libuv 1.x sets SEM_NOGPFAULTERRORBOX again itself in
+   * uv__init(), and forces it on the children of uv_spawn() through
+   * JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION (both dropped in 2.x by
+   * #3838), so there only tests that crash before initializing libuv are
+   * dumped. */
+  error_mode = SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX;
+  if (!local_dumps_enabled())
+    error_mode |= SEM_NOGPFAULTERRORBOX;
+  SetErrorMode(error_mode);
 #if !defined(__MINGW32__)
   _CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_DEBUG);
   _CrtSetReportMode(_CRT_ERROR, _CRTDBG_MODE_DEBUG);
@@ -261,6 +289,18 @@ int process_wait(process_info_t *vec, int n, int timeout) {
     return 0;
   }
   if (result == WAIT_TIMEOUT) {
+    /* Kill whatever is still running. SIGQUIT first writes a minidump of the
+     * process if Windows Error Reporting LocalDumps is configured, so CI can
+     * show where it was stuck. */
+    for (i = 0; i < n; i++) {
+      if (WaitForSingleObject(handles[i], 0) != WAIT_TIMEOUT)
+        continue;
+      if (uv_kill((int) GetProcessId(handles[i]), SIGQUIT) != 0)
+        TerminateProcess(handles[i], 1);
+    }
+    /* Termination is asynchronous. Bound the wait: a process stuck in the
+     * kernel may take a long time to go away, but we can move on. */
+    WaitForMultipleObjects(n, handles, TRUE, 5000);
     return -2;
   }
   return -1;

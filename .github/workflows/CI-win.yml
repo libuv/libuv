@@ -8,6 +8,7 @@ on:
       - '!src/unix/**'
       - '!.**'
       - '.github/workflows/CI-win.yml'
+      - '.github/scripts/win-dumps.ps1'
   push:
     branches:
       - v[0-9].*
@@ -49,6 +50,9 @@ jobs:
       - name: Enable NTFS last access updates
         if: ${{ matrix.config.arch != 'arm64' }}
         run: fsutil behavior set disablelastaccess 0
+      - name: Enable dumps of hung or crashed tests
+        if: ${{ matrix.config.arch != 'arm64' }}
+        run: ./.github/scripts/win-dumps.ps1 setup dumps
       - name: platform_output_a
         if: ${{ matrix.config.arch != 'arm64' }}
         shell: cmd
@@ -78,6 +82,21 @@ jobs:
         shell: cmd
         run:
           build\\RelWithDebInfo\\uv_run_appcontainer.exe build\\RelWithDebInfo\\${{ matrix.config.config == 'ASAN' && 'uv_run_tests_a.exe' || 'uv_run_tests.exe' }}
+      - name: Backtraces of hung or crashed tests
+        if: ${{ !cancelled() && matrix.config.arch != 'arm64' }}
+        run: ./.github/scripts/win-dumps.ps1 backtrace dumps ${{ matrix.config.arch }} build/RelWithDebInfo
+      - name: Upload dumps
+        if: ${{ !cancelled() && matrix.config.arch != 'arm64' && hashFiles('dumps/*.dmp') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dumps-${{ join(matrix.config.*, '-') }}
+          path: |
+            dumps/
+            build/RelWithDebInfo/uv_run_tests*.exe
+            build/RelWithDebInfo/uv_run_tests*.pdb
+            build/RelWithDebInfo/uv.dll
+            build/RelWithDebInfo/uv.pdb
+          retention-days: 7
 
   build-mingw:
     # Note: Using ubuntu-26.04 early (before it becomes ubuntu-latest)
@@ -99,11 +118,12 @@ jobs:
           sudo apt install mingw-w64 ninja-build -y
       - name: Build
         run: |
-          cmake -B build -G Ninja -DHOST_ARCH=${{ matrix.config.arch }} -DBUILD_TESTING=ON -DCMAKE_TOOLCHAIN_FILE=cmake-toolchains/cross-mingw32.cmake
+          cmake -B build -G Ninja -DHOST_ARCH=${{ matrix.config.arch }} -DBUILD_TESTING=ON -DCMAKE_TOOLCHAIN_FILE=cmake-toolchains/cross-mingw32.cmake -DCMAKE_C_FLAGS=-g
           cmake --build build
           cmake --install build --prefix "`pwd`/build/usr"
           mkdir -p build/usr/test build/usr/bin
           cp -av test/fixtures build/usr/test
+          cp -av .github/scripts/win-dumps.ps1 build/usr
           cp -av build/uv_run_tests_a.exe build/uv_run_tests.exe build/uv_run_appcontainer.exe \
              build/uv_run_tests_a_no_ext build/uv_run_tests_no_ext \
              `${{ matrix.config.arch }}-w64-mingw32-gcc -print-file-name=libgcc_s_${{ matrix.config.libgcc }}-1.dll` \
@@ -134,6 +154,8 @@ jobs:
           name: mingw-${{ matrix.config.arch }}
       - name: Enable NTFS last access updates
         run: fsutil behavior set disablelastaccess 0
+      - name: Enable dumps of hung or crashed tests
+        run: ./win-dumps.ps1 setup dumps
       - name: Test
         shell: cmd
         run: |
@@ -146,3 +168,16 @@ jobs:
         shell: cmd
         run: |
           bin\uv_run_appcontainer.exe bin\uv_run_tests.exe
+      - name: Backtraces of hung or crashed tests
+        if: ${{ !cancelled() }}
+        run: ./win-dumps.ps1 backtrace dumps ${{ matrix.config.arch }} bin
+      - name: Upload dumps
+        if: ${{ !cancelled() && hashFiles('dumps/*.dmp') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dumps-mingw-${{ matrix.config.arch }}
+          path: |
+            dumps/
+            bin/uv_run_tests*.exe
+            bin/libuv.dll
+          retention-days: 7
