@@ -91,6 +91,7 @@ exclude_patterns = []
 
 linkcheck_ignore = [
     r'https://invisible-island\.net/ncurses/announce\.html',
+    r'https://www\.ibm\.com/docs/.*',
 ]
 
 # The reST default role (used for this markup: `text`) to use for all
