@@ -80,12 +80,46 @@ void platform_init(int argc, char **argv) {
 }
 
 
+/* Like execvp()'s lookup, which isn't safe to run after fork(). */
+static char* find_in_path(const char* file) {
+  static char buf[PATH_MAX];
+  const char* path;
+  const char* end;
+  size_t len;
+
+  path = getenv("PATH");
+  if (path == NULL)
+    path = "/usr/bin:/bin";
+
+  for (;;) {
+    end = strchr(path, ':');
+    if (end == NULL)
+      end = path + strlen(path);
+
+    len = end - path;
+    if (len == 0)
+      len = snprintf(buf, sizeof(buf), "./%s", file);
+    else
+      len = snprintf(buf, sizeof(buf), "%.*s/%s", (int) len, path, file);
+
+    if (len < sizeof(buf) && access(buf, X_OK) == 0)
+      return buf;
+
+    if (*end == '\0')
+      return NULL;
+
+    path = end + 1;
+  }
+}
+
+
 /* Invoke "argv[0] test-name [test-part]". Store process info in *p. Make sure
  * that all stdio output of the processes is buffered up. */
 int process_start(char* name, char* part, process_info_t* p, int is_helper) {
   FILE* stdout_file;
   int stdout_fd;
   const char* arg;
+  char* valgrind;
   char* args[16];
   int pipefd[2];
   char fdstr[8];
@@ -100,7 +134,13 @@ int process_start(char* name, char* part, process_info_t* p, int is_helper) {
    * They're killed after the test and as such never get a chance to clean up.
    */
   if (is_helper == 0 && arg != NULL && atoi(arg) != 0) {
-    args[n++] = "valgrind";
+    valgrind = find_in_path("valgrind");
+    if (valgrind == NULL) {
+      fprintf(stderr, "UV_USE_VALGRIND is set but valgrind is not in PATH\n");
+      return -1;
+    }
+
+    args[n++] = valgrind;
     args[n++] = "--quiet";
     args[n++] = "--leak-check=full";
     args[n++] = "--show-reachable=yes";
