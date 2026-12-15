@@ -256,7 +256,7 @@ point there is nothing to be read. Most applications will just ignore this.
     :lines: 9-13,23-42
 
 ``write_data()`` makes a copy of the buffer obtained from read. This buffer
-does not get passed through to the write callback trigged on write completion. To
+does not get passed through to the write callback triggered on write completion. To
 get around this we wrap a write request and a buffer in ``write_req_t`` and
 unwrap it in the callbacks. We make a copy so we can free the two buffers from
 the two calls to ``write_data`` independently of each other. While acceptable

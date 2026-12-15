@@ -591,8 +591,10 @@ static int uv__fs_opendir(uv_fs_t* req) {
   uv_dir_t* dir;
 
   dir = uv__malloc(sizeof(*dir));
-  if (dir == NULL)
+  if (dir == NULL) {
+    errno = ENOMEM;
     goto error;
+  }
 
   dir->dir = opendir(req->path);
   if (dir->dir == NULL)
@@ -635,8 +637,10 @@ static int uv__fs_readdir(uv_fs_t* req) {
     dirent = &dir->dirents[dirent_idx];
     dirent->name = uv__strdup(res->d_name);
 
-    if (dirent->name == NULL)
+    if (dirent->name == NULL) {
+      errno = ENOMEM;
       goto error;
+    }
 
     dirent->type = uv__fs_get_dirent_type(res);
     ++dirent_idx;
@@ -712,6 +716,7 @@ static int uv__fs_statfs(uv_fs_t* req) {
 #else
   stat_fs->f_frsize = buf.f_bsize;
 #endif
+  memset(stat_fs->f_spare, 0, sizeof(stat_fs->f_spare));
   req->ptr = stat_fs;
   return 0;
 }
@@ -1042,7 +1047,7 @@ static int uv__fs_sendfile(uv_fs_t* req) {
 
 #ifdef __linux__
     r = uv__fs_try_copy_file_range(in_fd, &off, out_fd, len);
-    try_sendfile = (r == -1 && errno == ENOSYS);
+    try_sendfile = (r == -1 && (errno == EINVAL || errno == ENOSYS));
 #endif
 
     if (try_sendfile)
@@ -1251,6 +1256,22 @@ static int uv__fs_copyfile(uv_fs_t* req) {
     goto out;
   }
 
+  /* The destination gets the source's timestamps once the data is copied,
+   * see below.
+   */
+#if defined(__APPLE__)
+  times[0] = src_statsbuf.st_atimespec;
+  times[1] = src_statsbuf.st_mtimespec;
+#elif defined(_AIX)
+  times[0].tv_sec = src_statsbuf.st_atime;
+  times[0].tv_nsec = src_statsbuf.st_atime_n;
+  times[1].tv_sec = src_statsbuf.st_mtime;
+  times[1].tv_nsec = src_statsbuf.st_mtime_n;
+#else
+  times[0] = src_statsbuf.st_atim;
+  times[1] = src_statsbuf.st_mtim;
+#endif
+
   dst_flags = O_WRONLY | O_CREAT;
 
   if (req->flags & UV_FS_COPYFILE_EXCL)
@@ -1303,24 +1324,6 @@ static int uv__fs_copyfile(uv_fs_t* req) {
       err = 0;
     }
   }
-
-  /**
-   * Change the timestamps of the destination file to match the source file.
-   */
-#if defined(__APPLE__)
-  times[0] = src_statsbuf.st_atimespec;
-  times[1] = src_statsbuf.st_mtimespec;
-#elif defined(_AIX)
-  times[0].tv_sec = src_statsbuf.st_atime;
-  times[0].tv_nsec = src_statsbuf.st_atime_n;
-  times[1].tv_sec = src_statsbuf.st_mtime;
-  times[1].tv_nsec = src_statsbuf.st_mtime_n;
-#else
-  times[0] = src_statsbuf.st_atim;
-  times[1] = src_statsbuf.st_mtim;
-#endif
-
-  (void) futimens(dstfd, times);
 
   /*
    * Change the ownership and permissions of the destination file to match the
@@ -1394,10 +1397,17 @@ static int uv__fs_copyfile(uv_fs_t* req) {
   }
 
 out:
-  if (err < 0)
+  if (err < 0) {
     result = err;
-  else
+  } else {
     result = 0;
+    /* Change the timestamps of the destination file to match the source file.
+     * This is done last because writing to the destination file updates its
+     * modification time. `cp -p` does not care about errors here, so we
+     * don't either.
+     */
+    (void) futimens(dstfd, times);
+  }
 
   /* Close the source file. */
   err = uv__close_nocheckstdio(srcfd);

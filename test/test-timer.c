@@ -353,9 +353,11 @@ TEST_IMPL(timer_is_closing) {
   uv_timer_t handle;
 
   ASSERT_OK(uv_timer_init(uv_default_loop(), &handle));
+  ASSERT_OK(uv_timer_start(&handle, never_cb, 100, 100));
   uv_close((uv_handle_t *)&handle, NULL);
 
   ASSERT_EQ(UV_EINVAL, uv_timer_start(&handle, never_cb, 100, 100));
+  ASSERT_EQ(UV_EINVAL, uv_timer_again(&handle));
 
   MAKE_VALGRIND_HAPPY(uv_default_loop());
   return 0;

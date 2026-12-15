@@ -36,6 +36,7 @@
 # define putenv _putenv
 # define close _close
 #else
+# include <limits.h>
 # include <unistd.h>
 # include <sys/wait.h>
 #endif
@@ -276,6 +277,63 @@ TEST_IMPL(spawn_fails_stdio_close) {
   MAKE_VALGRIND_HAPPY(loop);
   return 0;
 }
+
+
+/* When every PATH entry is at least PATH_MAX bytes long, uv_spawn() must
+ * return a negative error code rather than a positive value. */
+TEST_IMPL(spawn_fails_long_path_entry) {
+  char* env[2];
+  char* path;
+  size_t path_len;
+  int r;
+
+#ifdef PATH_MAX
+  path_len = PATH_MAX;
+#else
+  path_len = 8192;
+#endif
+
+  /* Room for "PATH=" + <path_len> + ":" + <path_len + 1> + NUL. */
+  path = malloc(5 + path_len + 1 + (path_len + 1) + 1);
+  ASSERT_NOT_NULL(path);
+
+  /* Single PATH entry of length PATH_MAX. */
+  memcpy(path, "PATH=", 5);
+  memset(path + 5, 'a', path_len);
+  path[5 + path_len] = '\0';
+
+  env[0] = path;
+  env[1] = NULL;
+
+  init_process_options("", fail_cb);
+  options.file = options.args[0] = "program-that-had-better-not-exist";
+  options.env = env;
+
+  /* uv__spawn_resolve_and_spawn() skips entries >= PATH_MAX and returns
+   * UV_ENOENT; the fork()/execvp() fallback may return UV_ENAMETOOLONG. */
+  r = uv_spawn(uv_default_loop(), &process, &options);
+  ASSERT_LT(r, 0);
+  ASSERT(r == UV_ENOENT || r == UV_ENAMETOOLONG);
+  ASSERT_OK(uv_is_active((uv_handle_t*) &process));
+  uv_close((uv_handle_t*) &process, NULL);
+  ASSERT_OK(uv_run(uv_default_loop(), UV_RUN_DEFAULT));
+
+  /* Multiple PATH entries, all >= PATH_MAX. */
+  path[5 + path_len] = ':';
+  memset(path + 5 + path_len + 1, 'a', path_len + 1);
+  path[5 + path_len * 2 + 2] = '\0';
+
+  r = uv_spawn(uv_default_loop(), &process, &options);
+  ASSERT_LT(r, 0);
+  ASSERT(r == UV_ENOENT || r == UV_ENAMETOOLONG);
+  ASSERT_OK(uv_is_active((uv_handle_t*) &process));
+  uv_close((uv_handle_t*) &process, NULL);
+  ASSERT_OK(uv_run(uv_default_loop(), UV_RUN_DEFAULT));
+
+  free(path);
+  MAKE_VALGRIND_HAPPY(uv_default_loop());
+  return 0;
+}
 #endif
 
 
@@ -325,6 +383,37 @@ TEST_IMPL(spawn_exit_code) {
   MAKE_VALGRIND_HAPPY(uv_default_loop());
   return 0;
 }
+
+
+#if defined(__sun) && !defined(__illumos__)
+static void shell_exit_cb(uv_process_t* process,
+                          int64_t exit_status,
+                          int term_signal) {
+  exit_cb_called++;
+  ASSERT_EQ(127, exit_status);
+  ASSERT_OK(term_signal);
+  uv_close((uv_handle_t*) process, close_cb);
+}
+
+
+TEST_IMPL(spawn_shell_command_not_found) {
+  char* shell_args[] = {
+    "/bin/sh", "-c", "./libuv-spawn-missing-dir/command", NULL
+  };
+
+  options.file = shell_args[0];
+  options.args = shell_args;
+  options.exit_cb = shell_exit_cb;
+
+  ASSERT_OK(uv_spawn(uv_default_loop(), &process, &options));
+  ASSERT_OK(uv_run(uv_default_loop(), UV_RUN_DEFAULT));
+  ASSERT_EQ(1, exit_cb_called);
+  ASSERT_EQ(1, close_cb_called);
+
+  MAKE_VALGRIND_HAPPY(uv_default_loop());
+  return 0;
+}
+#endif
 
 
 TEST_IMPL(spawn_stdout) {
@@ -1446,6 +1535,37 @@ TEST_IMPL(spawn_detect_pipe_name_collisions_on_windows) {
     CloseHandle(pipe_handle);
   if (pipe_handle_local != INVALID_HANDLE_VALUE)
     CloseHandle(pipe_handle_local);
+
+  MAKE_VALGRIND_HAPPY(uv_default_loop());
+  return 0;
+}
+
+
+TEST_IMPL(spawn_job_on_windows) {
+  HANDLE child;
+  BOOL in_job;
+
+  init_process_options("spawn_helper4", fail_cb);
+  ASSERT_OK(uv_spawn(uv_default_loop(), &process, &options));
+
+  /* The child is in a job of its own; we aren't in it. */
+  ASSERT_NOT_NULL(process.job_handle);
+  ASSERT(IsProcessInJob(GetCurrentProcess(), process.job_handle, &in_job));
+  ASSERT(!in_job);
+
+  child = OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE, FALSE, process.pid);
+  ASSERT_NOT_NULL(child);
+
+  uv_close((uv_handle_t*) &process, close_cb);
+  ASSERT_OK(uv_run(uv_default_loop(), UV_RUN_DEFAULT));
+  ASSERT_EQ(1, close_cb_called);
+
+  /* Closing the handle must not kill the child. */
+  ASSERT_EQ(WAIT_TIMEOUT, WaitForSingleObject(child, 100));
+
+  ASSERT(TerminateProcess(child, 1));
+  ASSERT_EQ(WAIT_OBJECT_0, WaitForSingleObject(child, INFINITE));
+  CloseHandle(child);
 
   MAKE_VALGRIND_HAPPY(uv_default_loop());
   return 0;

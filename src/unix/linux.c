@@ -839,7 +839,7 @@ static struct uv__io_uring_sqe* uv__iou_get_sqe(struct uv__iou* iou,
   tail = *iou->sqtail;
   mask = iou->sqmask;
 
-  if ((head & mask) == ((tail + 1) & mask))
+  if (tail - head == mask + 1)
     return NULL;  /* No room in ring buffer. TODO(bnoordhuis) maybe flush it? */
 
   slot = tail & mask;
@@ -867,6 +867,9 @@ static void uv__iou_submit(struct uv__iou* iou) {
   atomic_store_explicit((_Atomic uint32_t*) iou->sqtail,
                         *iou->sqtail + 1,
                         memory_order_release);
+
+  /* Order tail store before sqflags load to avoid missing NEED_WAKEUP. */
+  atomic_thread_fence(memory_order_seq_cst);
 
   flags = atomic_load_explicit((_Atomic uint32_t*) iou->sqflags,
                                memory_order_acquire);
@@ -1537,11 +1540,14 @@ void uv__io_poll(uv_loop_t* loop, int timeout) {
       if (reset_timeout != 0) {
         timeout = user_timeout;
         reset_timeout = 0;
-      } else if (nfds == 0) {
-        return;
       }
-
-      /* Interrupted by a signal. Update timeout and poll again. */
+      /* nfds==-1: interrupted by a signal, update timeout and poll again.
+       *
+       * nfds== 0: no fds ready, poll again because there may still be
+       *           some time left before |timeout| expires. The kernel
+       *           sometimes uses a higher resolution clock than we do
+       *           and there can be a minute difference between the two.
+       */
       goto update_timeout;
     }
 
@@ -1797,7 +1803,7 @@ int uv_cpu_info(uv_cpu_info_t** ci, int* count) {
   };
   FILE* fp;
   const char* p;
-  int found;
+  int err;
   int n;
   unsigned i;
   unsigned cpu;
@@ -1826,12 +1832,16 @@ int uv_cpu_info(uv_cpu_info_t** ci, int* count) {
 
   fp = uv__open_file("/proc/stat");
   if (fp == NULL) {
-    uv__free(cpus);
-    return UV__ERR(errno);
+    err = UV__ERR(errno);
+    goto out;
   }
 
-  if (NULL == fgets(buf, sizeof(buf), fp))
-    abort();
+  /* It's been reported some containers map an empty file at /proc/stat... */
+  if (NULL == fgets(buf, sizeof(buf), fp)) {
+    err = UV_ENOENT;
+    fclose(fp);
+    goto out;
+  }
 
   for (;;) {
     memset(&t, 0, sizeof(t));
@@ -1894,11 +1904,12 @@ parts:
       n = (int) strcspn(p, "\n");
     }
 
-    found = 0;
-    for (model = models; !found && model < ARRAY_END(models); model++)
-      found = !strncmp(p, *model, strlen(*model));
+    /* Stop at this model's slot or at the first free slot. */
+    for (model = models; model < ARRAY_END(models); model++)
+      if (**model == '\0' || !strncmp(p, *model, strlen(*model)))
+        break;
 
-    if (!found)
+    if (model == ARRAY_END(models))
       goto next;
 
     if (**model == '\0')
@@ -1946,10 +1957,9 @@ nocpuinfo:
   *ci = uv__malloc(size);
   *count = 0;
 
-  if (*ci == NULL) {
-    uv__free(cpus);
-    return UV_ENOMEM;
-  }
+  err = UV_ENOMEM;
+  if (*ci == NULL)
+    goto out;
 
   *count = n;
   p = memcpy(*ci + n, models, sizeof(models));
@@ -1977,9 +1987,10 @@ nocpuinfo:
     };
   }
 
+  err = 0;
+out:
   uv__free(cpus);
-
-  return 0;
+  return err;
 }
 
 
@@ -2358,9 +2369,9 @@ static int uv__get_cgroupv2_constrained_cpu(const char* cgroup,
   char buf[1024];
   char path[256];
   char full_path[sizeof(path) + sizeof("/cpu.max")];
-  char quota_buf[16];
   char* last_slash;
   int cgroup_size;
+  long long cur_quota;
   long long limit;
   long long min_quota;
   long long period;
@@ -2401,26 +2412,26 @@ static int uv__get_cgroupv2_constrained_cpu(const char* cgroup,
     snprintf(full_path, sizeof(full_path), "%s/cpu.max", path);
 
     /* Silently ignore and continue if the file does not exist */
-    if (uv__slurp(full_path, quota_buf, sizeof(quota_buf)) < 0)
+    if (uv__slurp(full_path, buf, sizeof(buf)) < 0)
       goto next;
 
     /* No limit, move on */
-    if (strncmp(quota_buf, "max", 3) == 0)
+    if (strncmp(buf, "max", 3) == 0)
       goto next;
 
     /* Read cpu.max */
-    if (sscanf(quota_buf, "%lld %lld", &limit, &period) != 2)
+    if (sscanf(buf, "%lld %lld", &limit, &period) != 2)
       goto next;
 
     /* Can't divide by 0 */
     if (period == 0)
       goto next;
 
-    *quota = limit / period;
-    if (*quota == 0)
-        *quota = 1;
-    if (*quota < min_quota)
-      min_quota = *quota;
+    cur_quota = limit / period;
+    if (cur_quota == 0)
+      cur_quota = 1;
+    if (cur_quota < min_quota)
+      min_quota = cur_quota;
 
 next:
     /* Move up one level in the cgroup hierarchy by trimming the last path.
@@ -2431,6 +2442,9 @@ next:
       break;
     *last_slash = '\0';
   }
+
+  if (min_quota != LLONG_MAX)
+    *quota = min_quota;
 
   return 0;
 }
