@@ -441,6 +441,8 @@ struct uv__iou {
   size_t sqelen;
   int ringfd;
   uint32_t in_flight;
+  uint32_t sqhead_cached;
+  uint32_t sqtail_pending;
 };
 #endif  /* __linux__ */
 
