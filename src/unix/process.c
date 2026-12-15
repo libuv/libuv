@@ -583,11 +583,11 @@ static void uv__spawn_init_posix_spawn(void) {
    * shell cannot find its command. Use fork() to preserve the shell
    * exit status.
    */
-#elif defined(__NetBSD__)
-  posix_spawn_works = uv__spawn_netbsd_stackbase_fixed();
 #else
 #if defined(__DragonFly__)
   posix_spawn_works = uv__spawn_dragonfly_sigdefault_works();
+#elif defined(__NetBSD__)
+  posix_spawn_works = uv__spawn_netbsd_stackbase_fixed();
 #elif !defined(__linux__) && !defined(_AIX) && !defined(__PASE__)
   posix_spawn_works = 1;
 #elif !defined(__ANDROID__)
