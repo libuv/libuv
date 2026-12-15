@@ -98,12 +98,9 @@ void uv__process_async_wakeup_req(uv_loop_t* loop, uv_async_t* handle,
   assert(handle->type == UV_ASYNC);
   assert(req->type == UV_WAKEUP);
 
-  /* Clear pending flag, retain busy counter. This acquires the
-   * InterlockedCompareExchange of every uv_async_send call it answers,
-   * including coalesced ones, making all accesses before those calls
-   * happen-before the callback. It must also be a release: a sender that sees
-   * the flag clear reposts async_req, which must happen after we dequeued it.
-   * InterlockedAnd is a full barrier, which covers both. */
+  /* Clear pending flag, retain busy counter. A full barrier: acquire, so the
+   * callback sees what preceded uv_async_send; release, so a sender reposts
+   * async_req only after we dequeued it. */
   InterlockedAnd((LONG volatile*) &handle->pending, ~1);
 
   if (handle->flags & UV_HANDLE_CLOSING) {

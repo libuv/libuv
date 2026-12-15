@@ -10,14 +10,8 @@ called from another thread.
 .. note::
 
     All memory accesses (reads and writes) made before
-    :c:func:`uv_async_send` are ordered before the :c:type:`uv_async_cb`
-    invocation that answers it, including when the call is coalesced with an
-    earlier one: the callback sees the caller's earlier writes, and the
-    caller's earlier reads do not see the callback's writes (so the callback
-    may, for example, free memory the caller read before sending). Each call,
-    coalesced or not, ends in an atomic read-modify-write of the handle's
-    pending flag that is a release, which the loop acquires when it clears the
-    flag before calling the callback.
+    :c:func:`uv_async_send` happen before the next :c:type:`uv_async_cb`
+    invocation, even if the call is coalesced.
 
 .. warning::
     libuv will coalesce calls to :c:func:`uv_async_send`, that is, not every
@@ -25,15 +19,11 @@ called from another thread.
     :c:func:`uv_async_send` is called 5 times in a row before the callback is
     called, the callback will only be called once. If :c:func:`uv_async_send`
     is called again after the callback was called, it will be called again.
-    However, the values read or written in that callback will always be the
-    same as (or newer than) those read or written by the other thread before
-    it called :c:func:`uv_async_send`.
 
 .. versionchanged:: 1.53.1
-    Accesses before :c:func:`uv_async_send` are ordered before the callback,
-    including when the call is coalesced. Prior to this version, any case where
-    libuv might coalesce calls requires a full `seq_cst` fence before it for
-    correctness.
+    Coalesced calls are ordered too. Earlier versions need a full fence
+    (``atomic_thread_fence(memory_order_seq_cst)``) both before
+    :c:func:`uv_async_send` and at the start of the callback.
 
 
 Data types
@@ -81,12 +71,6 @@ API
     .. note::
         :c:func:`uv_async_send` is `async-signal-safe <https://man7.org/linux/man-pages/man7/signal-safety.7.html>`_.
         It's safe to call this function from a signal handler.
-
-    .. note::
-        This is a full memory fence with respect to other calls and callbacks
-        using this same async handle, and so it will order all operations
-        around this call and the corresponding callback on the sending thread
-        and receiving thread.
 
 .. seealso::
     The :c:type:`uv_handle_t` API functions also apply.
