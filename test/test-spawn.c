@@ -1897,7 +1897,11 @@ TEST_IMPL(spawn_affinity_invalid_mask) {
   r = uv_spawn(uv_default_loop(), &process, &options);
   ASSERT(r == UV_EINVAL);
 
+  uv_close((uv_handle_t*) &process, close_cb);
+  ASSERT_OK(uv_run(uv_default_loop(), UV_RUN_DEFAULT));
+
   ASSERT(exit_cb_called == 0);
+  ASSERT_EQ(1, close_cb_called);
 
   MAKE_VALGRIND_HAPPY(uv_default_loop());
   return 0;

@@ -1100,6 +1100,11 @@ int uv_spawn(uv_loop_t* loop,
   int exec_errorno;
   int i;
 
+  uv__handle_init(loop, (uv_handle_t*)process, UV_PROCESS);
+  uv__queue_init(&process->queue);
+  process->status = 0;
+  process->pid = 0;
+
   if (options->cpumask != NULL) {
 #if defined(__linux__) || defined(__FreeBSD__)
     if (options->cpumask_size < (size_t)uv_cpumask_size()) {
@@ -1121,11 +1126,6 @@ int uv_spawn(uv_loop_t* loop,
                               UV_PROCESS_WINDOWS_HIDE_GUI |
                               UV_PROCESS_WINDOWS_VERBATIM_ARGUMENTS |
                               UV_PROCESS_WINDOWS_USE_PARENT_ERROR_MODE)));
-
-  uv__handle_init(loop, (uv_handle_t*)process, UV_PROCESS);
-  uv__queue_init(&process->queue);
-  process->status = 0;
-  process->pid = 0;
 
   stdio_count = options->stdio_count;
   if (stdio_count < 3)
