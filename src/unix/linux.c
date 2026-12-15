@@ -387,6 +387,8 @@ unsigned uv__kernel_version(void) {
   }
 
 calculate_version:
+  if (patch > 255)
+    patch = 255;
   version = major * 65536 + minor * 256 + patch;
   atomic_store_explicit(&cached_version, version, memory_order_relaxed);
 
@@ -884,7 +886,7 @@ static void uv__iou_submit(struct uv__iou* iou) {
 int uv__iou_fs_close(uv_loop_t* loop, uv_fs_t* req) {
   struct uv__io_uring_sqe* sqe;
   struct uv__iou* iou;
-  int kv;
+  unsigned kv;
 
   kv = uv__kernel_version();
   /* Work around a poorly understood bug in older kernels where closing a file
@@ -901,7 +903,7 @@ int uv__iou_fs_close(uv_loop_t* loop, uv_fs_t* req) {
   if (kv < /* 5.15.90 */ 0x050F5A)
     return 0;
 
-  if (kv >= /* 5.16.0 */ 0x050A00 && kv < /* 6.1.0 */ 0x060100)
+  if (kv >= /* 5.16.0 */ 0x051000 && kv < /* 6.1.0 */ 0x060100)
     return 0;
 
 
