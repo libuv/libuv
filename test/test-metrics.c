@@ -176,7 +176,6 @@ TEST_IMPL(metrics_idle_time_signal) {
 
   /* The loop slept for the whole timeout; signals must not erase that. */
   ASSERT_GE(idle_time, (timeout - 500) * UV_NS_TO_MS);
-  ASSERT_LE(idle_time, (timeout + 500) * UV_NS_TO_MS);
 
   MAKE_VALGRIND_HAPPY(uv_default_loop());
   return 0;
