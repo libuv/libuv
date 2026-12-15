@@ -381,6 +381,8 @@ static int uv__pending_cas(int* p, int* expected, int desired) {
 }
 
 #define uv__pending_load(p)       ((int) ReadAcquire((LONG const volatile*)(p)))
+#define uv__pending_load_relaxed(p) \
+  ((int) ReadNoFence((LONG const volatile*)(p)))
 #define uv__pending_fetch_add(p, v) \
   ((void) InterlockedExchangeAdd((LONG volatile*)(p), (LONG)(v)))
 #define uv__pending_fetch_or(p, v) \
@@ -398,6 +400,8 @@ static int uv__pending_cas(int* p, int* expected, int desired) {
 
 #define uv__pending_load(p) \
   atomic_load_explicit((_Atomic int*)(p), memory_order_acquire)
+#define uv__pending_load_relaxed(p) \
+  atomic_load_explicit((_Atomic int*)(p), memory_order_relaxed)
 #define uv__pending_fetch_add(p, v) \
   ((void) atomic_fetch_add_explicit((_Atomic int*)(p), (v), memory_order_release))
 #define uv__pending_fetch_or(p, v) \
@@ -407,19 +411,20 @@ static int uv__pending_cas(int* p, int* expected, int desired) {
 
 
 int uv_async_send(uv_async_t* handle) {
-  int current = 0;
+  int current;
+  int desired;
 
-  /* Atomically set the pending flag (bit 0) and increment the busy counter
-   * (bits 1+). Adding 3 sets bit 0 and adds 2 to the busy counter at once. */
-  for (;;) {
-    if (current & 1) {
-      /* Already pending. Still write, since a failed CAS is not a release. */
-      if (uv__pending_cas(&handle->pending, &current, current))
-        return 0;
-    } else if (uv__pending_cas(&handle->pending, &current, current + 3)) {
-      break;
-    }
-  }
+  /* If the pending flag (bit 0) is clear, set it and increment the busy
+   * counter (bits 1+): adding 3 does both at once. If it is already set,
+   * write back the value read: a failed CAS is not a release, so every exit
+   * must be a successful CAS. */
+  current = uv__pending_load_relaxed(&handle->pending);
+  do
+    desired = (current & 1) ? current : current + 3;
+  while (!uv__pending_cas(&handle->pending, &current, desired));
+
+  if (current & 1)
+    return 0;  /* Already pending. */
 
   /* Wake up the event loop. The notification write establishes a
    * happens-before relationship with the reader via the kernel. */
