@@ -154,36 +154,31 @@ static void sample_idle_time_cb(void* arg) {
 }
 
 
-static void idle_time_tick_cb(uv_timer_t* timer) {
-  unsigned int* ticks;
-
-  ticks = timer->data;
-  if (--*ticks == 0) {
-    uv_close((uv_handle_t*) timer, NULL);
-  }
+static void idle_time_work_cb(uv_work_t* req) {
+  /* Let the loop block without setting a poll timeout. */
+  uv_sleep(1);
 }
 
 
 TEST_IMPL(metrics_idle_time_monotonic) {
   idle_time_sampler_t sampler;
   uv_loop_t loop;
-  uv_timer_t timer;
+  uv_work_t work;
   uv_thread_t thread;
-  unsigned int ticks;
+  unsigned int i;
 
   ASSERT_OK(uv_loop_init(&loop));
   ASSERT_OK(uv_loop_configure(&loop, UV_METRICS_IDLE_TIME));
-  ASSERT_OK(uv_timer_init(&loop, &timer));
   ASSERT_OK(uv_sem_init(&sampler.ready, 0));
   ASSERT_OK(uv_sem_init(&sampler.stop, 0));
   sampler.loop = &loop;
-  ticks = 100;
-  timer.data = &ticks;
 
   ASSERT_OK(uv_thread_create(&thread, sample_idle_time_cb, &sampler));
   uv_sem_wait(&sampler.ready);
-  ASSERT_OK(uv_timer_start(&timer, idle_time_tick_cb, 1, 1));
-  ASSERT_OK(uv_run(&loop, UV_RUN_DEFAULT));
+  for (i = 0; i < 100; i++) {
+    ASSERT_OK(uv_queue_work(&loop, &work, idle_time_work_cb, NULL));
+    ASSERT_OK(uv_run(&loop, UV_RUN_DEFAULT));
+  }
 
   uv_sem_post(&sampler.stop);
   ASSERT_OK(uv_thread_join(&thread));
