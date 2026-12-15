@@ -35,6 +35,7 @@ static void timer_cb(uv_timer_t* handle) {
 TEST_IMPL(run_nowait) {
   int r;
   uv_timer_init(uv_default_loop(), &timer_handle);
+  uv_update_time(uv_default_loop());
   uv_timer_start(&timer_handle, timer_cb, 100, 100);
 
   r = uv_run(uv_default_loop(), UV_RUN_NOWAIT);
