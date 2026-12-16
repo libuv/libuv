@@ -233,13 +233,18 @@ static SOCKET uv__fast_poll_get_peer_socket(uv_loop_t* loop,
 }
 
 
-static DWORD WINAPI uv__slow_poll_thread_proc(void* arg) {
+static void CALLBACK uv__slow_poll_thread_proc(PTP_CALLBACK_INSTANCE instance,
+                                              void* arg,
+                                              PTP_WORK work) {
   uv_req_t* req = (uv_req_t*) arg;
   uv_poll_t* handle = (uv_poll_t*) req->data;
   unsigned char reported_events;
   int r;
   uv_single_fd_set_t rfds, wfds, efds;
   struct timeval timeout;
+
+  (void) instance;
+  (void) work;
 
   assert(handle->type == UV_POLL);
   assert(req->type == UV_POLL_REQ);
@@ -271,7 +276,8 @@ static DWORD WINAPI uv__slow_poll_thread_proc(void* arg) {
     /* Queue this req, reporting an error. */
     SET_REQ_ERROR(&handle->poll_req_1, WSAGetLastError());
     POST_COMPLETION_FOR_REQ(handle->loop, req);
-    return 0;
+    CloseThreadpoolWork(work);
+    return;
   }
 
   reported_events = 0;
@@ -297,8 +303,7 @@ static DWORD WINAPI uv__slow_poll_thread_proc(void* arg) {
   SET_REQ_SUCCESS(req);
   req->u.io.overlapped.InternalHigh = (DWORD) reported_events;
   POST_COMPLETION_FOR_REQ(handle->loop, req);
-
-  return 0;
+  CloseThreadpoolWork(work);
 }
 
 
@@ -321,9 +326,7 @@ static void uv__slow_poll_submit_poll_req(uv_loop_t* loop, uv_poll_t* handle) {
     return;
   }
 
-  if (!QueueUserWorkItem(uv__slow_poll_thread_proc,
-                         (void*) req,
-                         WT_EXECUTELONGFUNCTION)) {
+  if (!uv__queue_work(uv__slow_poll_thread_proc, req)) {
     /* Make this req pending, reporting an error. */
     SET_REQ_ERROR(req, GetLastError());
     uv__insert_pending_req(loop, req);
