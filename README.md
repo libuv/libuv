@@ -297,6 +297,13 @@ Use the `--trace-children=yes` parameter:
 $ valgrind --trace-children=yes -v --tool=memcheck --leak-check=full --track-origins=yes --leak-resolution=high --show-reachable=yes --log-file=memcheck-%p.log build/uv_run_tests_a TEST_NAME
 ```
 
+Or let the test driver run each test under valgrind, with the options and
+suppressions that CI uses. Run it from the root of the source tree:
+
+```bash
+$ UV_USE_VALGRIND=1 UV_TEST_TIMEOUT_MULTIPLIER=10 build/uv_run_tests_a [TEST_NAME]
+```
+
 ### Running benchmarks
 
 See the section on running tests.

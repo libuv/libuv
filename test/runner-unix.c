@@ -46,6 +46,8 @@
 
 extern char** environ;
 
+#define VALGRIND_SUPPRESSIONS "test/valgrind.supp"
+
 static void closefd(int fd) {
   if (close(fd) == 0 || errno == EINTR || errno == EINPROGRESS)
     return;
@@ -145,6 +147,8 @@ int process_start(char* name, char* part, process_info_t* p, int is_helper) {
     args[n++] = "--leak-check=full";
     args[n++] = "--show-reachable=yes";
     args[n++] = "--error-exitcode=125";
+    if (access(VALGRIND_SUPPRESSIONS, R_OK) == 0)
+      args[n++] = "--suppressions=" VALGRIND_SUPPRESSIONS;
   }
 
   args[n++] = executable_path;
