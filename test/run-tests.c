@@ -60,11 +60,6 @@ int spawn_tcp_server_helper(void);
 
 static int maybe_run_test(int argc, char **argv);
 
-#ifdef _WIN32
-typedef BOOL (WINAPI *sCompareObjectHandles)(_In_ HANDLE, _In_ HANDLE);
-#endif
-
-
 int main(int argc, char **argv) {
 #ifndef _WIN32
   if (0 == geteuid() && NULL == getenv("UV_RUN_AS_ROOT")) {
@@ -215,16 +210,10 @@ static int maybe_run_test(int argc, char **argv) {
     notify_parent_process();
     ASSERT_EQ(sizeof(closed_fd), read(0, &closed_fd, sizeof(closed_fd)));
     ASSERT_EQ(sizeof(open_fd), read(0, &open_fd, sizeof(open_fd)));
-#ifdef _WIN32
-    DWORD flags;
-    ASSERT_GT((intptr_t) closed_fd, 0);
-    ASSERT_GT((intptr_t) open_fd, 0);
-    ASSERT_EQ(0, GetHandleInformation(open_fd, &flags));
-    ASSERT_EQ(ERROR_INVALID_HANDLE, GetLastError());
-    SetLastError(ERROR_SUCCESS);
-    ASSERT_EQ(0, GetHandleInformation(closed_fd, &flags));
-    ASSERT_EQ(ERROR_INVALID_HANDLE, GetLastError());
-#else
+    /* On Windows the parent checks that neither handle was inherited: here,
+     * either value could name some unrelated handle of this process.
+     */
+#ifndef _WIN32
     ASSERT_GT(open_fd, 2);
     ASSERT_GT(closed_fd, 2);
     /* The fd was closed in the child via O_CLOEXEC on exec().
