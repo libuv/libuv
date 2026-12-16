@@ -444,7 +444,7 @@ static void CALLBACK post_completion(PTP_CALLBACK_INSTANCE instance,
   uv_tcp_t* handle;
 
   (void) instance;
-  (void) wait;
+  SetThreadpoolWait(wait, NULL, NULL);
   req = (uv_req_t*) context;
   assert(req != NULL);
   handle = (uv_tcp_t*)req->data;
