@@ -410,6 +410,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "OS400")
        _LINUX_SOURCE_COMPAT
        _THREAD_SAFE
        _XOPEN_SOURCE=500)
+  list(APPEND uv_ldflags "-Wl,-bbigtoc")
   list(APPEND uv_sources
     src/unix/aix-common.c
     src/unix/ibmi.c
