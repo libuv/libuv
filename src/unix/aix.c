@@ -801,7 +801,7 @@ int uv_fs_event_start(uv_fs_event_t* handle,
 
   uv__io_start(handle->loop, &handle->event_watcher, POLLIN);
 
-  /* AHAFS wants someone to poll for it to start mointoring.
+  /* AHAFS wants someone to poll for it to start monitoring.
    *  so kick-start it so that we don't miss an event in the
    *  eventuality of an event that occurs in the current loop. */
   do {

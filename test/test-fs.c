@@ -819,7 +819,7 @@ TEST_FS_IMPL(fs_file_loop) {
   r = uv_fs_symlink(NULL, &req, "test_symlink", "test_symlink", 0, NULL);
 #ifdef _WIN32
   /*
-   * Symlinks are only suported but only when elevated, otherwise
+   * Symlinks are only supported but only when elevated, otherwise
    * we'll see UV_EPERM.
    */
   if (r == UV_EPERM)
@@ -2367,6 +2367,74 @@ TEST_FS_IMPL(fs_realpath) {
   return 0;
 }
 
+#ifdef _WIN32
+static volatile LONG realpath_race_stop;
+
+static void realpath_race_rename(void* arg) {
+  (void) arg;
+  /* Rename the directory to a longer path and back. A rename can fail while
+   * the other thread has the directory open; just try again. */
+  while (!InterlockedCompareExchange(&realpath_race_stop, 0, 0)) {
+    MoveFileW(L"test_dir_rr", L"test_dir_rr_parent\\a_longer_name_for_the_dir");
+    MoveFileW(L"test_dir_rr_parent\\a_longer_name_for_the_dir", L"test_dir_rr");
+  }
+}
+#endif
+
+
+TEST_IMPL(fs_realpath_rename_race) {
+#ifndef _WIN32
+  RETURN_SKIP("Windows-only test.");
+#else
+  uv_thread_t thread;
+  uv_fs_t req;
+  uint64_t end;
+  int r;
+
+  /* Setup. */
+  rmdir("test_dir_rr");
+  rmdir("test_dir_rr_parent/a_longer_name_for_the_dir");
+  rmdir("test_dir_rr_parent");
+  ASSERT_OK(uv_fs_mkdir(NULL, &req, "test_dir_rr", 0777, NULL));
+  uv_fs_req_cleanup(&req);
+  ASSERT_OK(uv_fs_mkdir(NULL, &req, "test_dir_rr_parent", 0777, NULL));
+  uv_fs_req_cleanup(&req);
+
+  r = uv_fs_realpath(NULL, &req, "test_dir_rr", NULL);
+  uv_fs_req_cleanup(&req);
+  if (r == UV_EPERM) {
+    /* Seen on the CI runners when the test runs in an AppContainer. */
+    rmdir("test_dir_rr");
+    rmdir("test_dir_rr_parent");
+    RETURN_SKIP_IN_APPCONTAINER("cannot resolve the test directory");
+  }
+  ASSERT_OK(r);
+
+  /* If the directory is renamed to a longer path while uv_fs_realpath() is
+   * resolving it, the call can resolve either path or fail to open the
+   * directory (for example with UV_ENOENT or UV_EPERM, depending on timing),
+   * but it must never fail with UV_EBADF. */
+  realpath_race_stop = 0;
+  ASSERT_OK(uv_thread_create(&thread, realpath_race_rename, NULL));
+  end = uv_hrtime() + 500 * 1000 * 1000;
+  while (uv_hrtime() < end) {
+    r = uv_fs_realpath(NULL, &req, "test_dir_rr", NULL);
+    ASSERT_NE(r, UV_EBADF);
+    uv_fs_req_cleanup(&req);
+  }
+  InterlockedExchange(&realpath_race_stop, 1);
+  ASSERT_OK(uv_thread_join(&thread));
+
+  /* Cleanup. */
+  rmdir("test_dir_rr");
+  rmdir("test_dir_rr_parent/a_longer_name_for_the_dir");
+  rmdir("test_dir_rr_parent");
+
+  MAKE_VALGRIND_HAPPY(uv_default_loop());
+  return 0;
+#endif
+}
+
 
 TEST_FS_IMPL(fs_symlink) {
   int r;
@@ -3709,6 +3777,53 @@ TEST_FS_IMPL(fs_read_file_eof) {
 }
 
 
+static void fs_read_bufs_pipe_writer(void* arg) {
+  uv_fs_t req;
+  uv_buf_t wbuf;
+
+  /* Arrives after the reader got "abc". */
+  uv_sleep(100);
+  wbuf = uv_buf_init("XYZ", 3);
+  ASSERT_EQ(3, uv_fs_write(NULL, &req, *(uv_file*) arg, &wbuf, 1, -1, NULL));
+  uv_fs_req_cleanup(&req);
+}
+
+TEST_IMPL(fs_read_bufs_pipe) {
+  uv_thread_t tid;
+  uv_buf_t bufs[2];
+  uv_file fds[2];
+  char scratch[8];
+  int r;
+
+  ASSERT_OK(uv_pipe(fds, 0, 0));
+
+  iov = uv_buf_init("abc", 3);
+  ASSERT_EQ(3, uv_fs_write(NULL, &write_req, fds[1], &iov, 1, -1, NULL));
+  uv_fs_req_cleanup(&write_req);
+
+  ASSERT_OK(uv_thread_create(&tid, fs_read_bufs_pipe_writer, &fds[1]));
+
+  /* Should return after the short read into bufs[0]. */
+  memset(scratch, 0, sizeof(scratch));
+  bufs[0] = uv_buf_init(scratch, 4);
+  bufs[1] = uv_buf_init(scratch + 4, 4);
+  r = uv_fs_read(NULL, &read_req, fds[0], bufs, 2, -1, NULL);
+  uv_fs_req_cleanup(&read_req);
+  ASSERT_GT(r, 0);
+  ASSERT_LE(r, 6);
+  ASSERT_OK(memcmp(scratch, "abcXYZ", r));
+
+  ASSERT_OK(uv_thread_join(&tid));
+  ASSERT_OK(uv_fs_close(NULL, &close_req, fds[0], NULL));
+  uv_fs_req_cleanup(&close_req);
+  ASSERT_OK(uv_fs_close(NULL, &close_req, fds[1], NULL));
+  uv_fs_req_cleanup(&close_req);
+
+  MAKE_VALGRIND_HAPPY(uv_default_loop());
+  return 0;
+}
+
+
 static void fs_write_multiple_bufs(int add_flags) {
   uv_buf_t iovs[2];
   int r;
@@ -4808,7 +4923,7 @@ TEST_FS_IMPL(fs_open_readonly_acl) {
         Based on Node.js test from
         https://github.com/nodejs/node/commit/3ba81e34e86a5c32658e218cb6e65b13e8326bc5
 
-        If anything goes wrong, you can delte the test_fle_icacls with:
+        If anything goes wrong, you can delete the test_fle_icacls with:
 
             icacls test_file_icacls /remove "%USERNAME%" /inheritance:e
             attrib -r test_file_icacls

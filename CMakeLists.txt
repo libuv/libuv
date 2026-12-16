@@ -281,6 +281,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "AIX")
        _THREAD_SAFE
        _XOPEN_SOURCE=500
        HAVE_SYS_AHAFS_EVPRODS_H)
+  list(APPEND uv_ldflags "-Wl,-bbigtoc")
   list(APPEND uv_libraries perfstat)
   list(APPEND uv_sources
        src/unix/aix.c
@@ -475,6 +476,7 @@ if(LIBUV_BUILD_FOR_FREERTOS)
   set(uv_sources
       src/alloc.c
       src/idna.c
+      src/inet.c
       src/rtos/freertos.c
       src/rtos/freertos-stubs.c
       src/strscpy.c
@@ -484,6 +486,13 @@ if(LIBUV_BUILD_FOR_FREERTOS)
       src/version.c)
   set(uv_defines)  # drop _GNU_SOURCE, _FILE_OFFSET_BITS etc.
   set(uv_libraries freertos_kernel)
+  # Same caveat as freertos_kernel: the downstream project has to include
+  # FreeRTOS-Plus-TCP before libuv.
+  if(TARGET freertos_plus_tcp)
+    list(APPEND uv_sources src/rtos/freertos-udp.c)
+    list(APPEND uv_defines UV__FREERTOS_PLUS_TCP=1)
+    list(APPEND uv_libraries freertos_plus_tcp)
+  endif()
 endif()
 
 if(LIBUV_BUILD_SHARED)
@@ -495,6 +504,7 @@ if(LIBUV_BUILD_SHARED)
       BUILDING_UV_SHARED=1
       ${uv_defines})
   target_compile_options(uv PRIVATE ${uv_cflags})
+  target_link_options(uv PRIVATE ${uv_ldflags})
   target_include_directories(uv
     PUBLIC
       $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
@@ -512,6 +522,7 @@ endif()
 add_library(uv_a STATIC ${uv_sources})
 target_compile_definitions(uv_a PRIVATE ${uv_defines})
 target_compile_options(uv_a PRIVATE ${uv_cflags})
+target_link_options(uv_a PRIVATE ${uv_ldflags})
 target_include_directories(uv_a
   PUBLIC
     $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
@@ -561,6 +572,7 @@ if(LIBUV_BUILD_TESTS)
     test/runner.c)
   target_compile_definitions(uv_run_benchmarks_a PRIVATE ${uv_defines})
   target_compile_options(uv_run_benchmarks_a PRIVATE ${uv_cflags})
+  target_link_options(uv_run_benchmarks_a PRIVATE ${uv_ldflags})
   target_link_libraries(uv_run_benchmarks_a uv_a ${uv_test_libraries})
 
   list(APPEND uv_test_sources
@@ -759,6 +771,7 @@ if(LIBUV_BUILD_TESTS)
   target_compile_definitions(uv_run_tests
                              PRIVATE ${uv_defines} USING_UV_SHARED=1)
   target_compile_options(uv_run_tests PRIVATE ${uv_cflags})
+  target_link_options(uv_run_tests PRIVATE ${uv_ldflags})
   target_include_directories(uv_run_tests PRIVATE src)
   target_link_libraries(uv_run_tests uv ${uv_test_libraries})
   add_test(NAME uv_test
@@ -777,6 +790,7 @@ if(LIBUV_BUILD_TESTS)
   add_executable(uv_run_tests_a ${uv_test_sources} uv_win_longpath.manifest)
   target_compile_definitions(uv_run_tests_a PRIVATE ${uv_defines})
   target_compile_options(uv_run_tests_a PRIVATE ${uv_cflags})
+  target_link_options(uv_run_tests_a PRIVATE ${uv_ldflags})
   target_include_directories(uv_run_tests_a PRIVATE src)
   if(QEMU)
     target_link_libraries(uv_run_tests_a uv_a ${uv_test_libraries} -static)

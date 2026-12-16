@@ -839,7 +839,7 @@ static struct uv__io_uring_sqe* uv__iou_get_sqe(struct uv__iou* iou,
   tail = *iou->sqtail;
   mask = iou->sqmask;
 
-  if ((head & mask) == ((tail + 1) & mask))
+  if (tail - head == mask + 1)
     return NULL;  /* No room in ring buffer. TODO(bnoordhuis) maybe flush it? */
 
   slot = tail & mask;
@@ -867,6 +867,9 @@ static void uv__iou_submit(struct uv__iou* iou) {
   atomic_store_explicit((_Atomic uint32_t*) iou->sqtail,
                         *iou->sqtail + 1,
                         memory_order_release);
+
+  /* Order tail store before sqflags load to avoid missing NEED_WAKEUP. */
+  atomic_thread_fence(memory_order_seq_cst);
 
   flags = atomic_load_explicit((_Atomic uint32_t*) iou->sqflags,
                                memory_order_acquire);
@@ -1800,7 +1803,6 @@ int uv_cpu_info(uv_cpu_info_t** ci, int* count) {
   };
   FILE* fp;
   const char* p;
-  int found;
   int err;
   int n;
   unsigned i;
@@ -1902,11 +1904,12 @@ parts:
       n = (int) strcspn(p, "\n");
     }
 
-    found = 0;
-    for (model = models; !found && model < ARRAY_END(models); model++)
-      found = !strncmp(p, *model, strlen(*model));
+    /* Stop at this model's slot or at the first free slot. */
+    for (model = models; model < ARRAY_END(models); model++)
+      if (**model == '\0' || !strncmp(p, *model, strlen(*model)))
+        break;
 
-    if (!found)
+    if (model == ARRAY_END(models))
       goto next;
 
     if (**model == '\0')
@@ -2368,6 +2371,7 @@ static int uv__get_cgroupv2_constrained_cpu(const char* cgroup,
   char full_path[sizeof(path) + sizeof("/cpu.max")];
   char* last_slash;
   int cgroup_size;
+  long long cur_quota;
   long long limit;
   long long min_quota;
   long long period;
@@ -2423,11 +2427,11 @@ static int uv__get_cgroupv2_constrained_cpu(const char* cgroup,
     if (period == 0)
       goto next;
 
-    *quota = limit / period;
-    if (*quota == 0)
-        *quota = 1;
-    if (*quota < min_quota)
-      min_quota = *quota;
+    cur_quota = limit / period;
+    if (cur_quota == 0)
+      cur_quota = 1;
+    if (cur_quota < min_quota)
+      min_quota = cur_quota;
 
 next:
     /* Move up one level in the cgroup hierarchy by trimming the last path.
@@ -2438,6 +2442,9 @@ next:
       break;
     *last_slash = '\0';
   }
+
+  if (min_quota != LLONG_MAX)
+    *quota = min_quota;
 
   return 0;
 }

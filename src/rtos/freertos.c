@@ -22,6 +22,7 @@
 #include "uv.h"
 #include "uv-common.h"
 #include "heap-inl.h"
+#include "freertos-internal.h"
 
 #include "FreeRTOS.h"
 #include "semphr.h"
@@ -78,10 +79,6 @@
 #error "libuv requires configUSE_MUTEXES"
 #endif
 
-#if configUSE_TASK_NOTIFICATIONS == 0
-#error "libuv requires configUSE_TASK_NOTIFICATIONS"
-#endif
-
 #ifndef UV_FREERTOS_TLS_BASE
 #define UV_FREERTOS_TLS_BASE 0
 #endif
@@ -95,15 +92,6 @@
     UV_FREERTOS_TLS_SIZE < 0 ||                                               \
     UV_FREERTOS_TLS_BASE + UV_FREERTOS_TLS_SIZE > configNUM_THREAD_LOCAL_STORAGE_POINTERS
 #error "bad UV_FREERTOS_TLS_BASE or UV_FREERTOS_TLS_SIZE"
-#endif
-
-#ifndef UV_FREERTOS_NOTIFY_INDEX
-#define UV_FREERTOS_NOTIFY_INDEX (configTASK_NOTIFICATION_ARRAY_ENTRIES - 1)
-#endif
-
-#if UV_FREERTOS_NOTIFY_INDEX < 0 ||                                           \
-    UV_FREERTOS_NOTIFY_INDEX >= configTASK_NOTIFICATION_ARRAY_ENTRIES
-#error "UV_FREERTOS_NOTIFY_INDEX out of range"
 #endif
 
 #undef uv__metrics_inc_loop_count
@@ -227,6 +215,10 @@ static void uv__finish_close(uv_handle_t* handle) {
   assert(handle->flags & UV_HANDLE_CLOSING);
   assert(!(handle->flags & UV_HANDLE_CLOSED));
   handle->flags |= UV_HANDLE_CLOSED;
+#ifdef UV__FREERTOS_PLUS_TCP
+  if (handle->type == UV_UDP)
+    uv__udp_finish_close((uv_udp_t*) handle);
+#endif
   uv__handle_unref(handle);
   uv__queue_remove(&handle->handle_queue);
   if (handle->close_cb)
@@ -234,7 +226,21 @@ static void uv__finish_close(uv_handle_t* handle) {
 }
 
 static void uv__run_pending(uv_loop_t* loop) {
-  /* Nothing to do for now. */
+#ifdef UV__FREERTOS_PLUS_TCP
+  struct uv__queue queue;
+  struct uv__queue* q;
+  uv_udp_t* h;
+
+  /* Only UDP handles end up in the pending queue right now. */
+  uv__queue_move(&loop->pending_queue, &queue);
+  while (!uv__queue_empty(&queue)) {
+    q = uv__queue_head(&queue);
+    h = uv__queue_data(q, uv_udp_t, pending_queue);
+    uv__queue_remove(q);
+    uv__queue_init(q);
+    uv__udp_run_pending(h);
+  }
+#endif
 }
 
 static void uv__run_closing_handles(uv_loop_t* loop) {
@@ -251,20 +257,32 @@ static void uv__run_closing_handles(uv_loop_t* loop) {
   }
 }
 
+void uv__loop_wakeup(uv_loop_t* loop) {
+  /* Binary semaphore. Fails when it's already given; that's fine, it means
+   * the event loop is about to wake up anyway.
+   */
+  xSemaphoreGive(loop->wakeup);
+}
+
 static void uv__io_poll(uv_loop_t* loop, int timeout) {
   struct uv__queue queue;
   struct uv__queue* q;
   TickType_t ticks;
-  uint32_t count;
   uv_async_t* h;
 
   ticks = portMAX_DELAY;
   if (timeout >= 0)
     ticks = uv__ticks(timeout, 1000);  /* ms -> ticks */
-  count = ulTaskNotifyTakeIndexed(UV_FREERTOS_NOTIFY_INDEX,
-                                  pdTRUE,  /* clear count on exit */
-                                  ticks);
-  if (count > 0) {
+#ifdef UV__FREERTOS_PLUS_TCP
+  if (ticks > 1 && uv__udp_io_blocked(loop))
+    ticks = 1;
+#endif
+  /* The semaphore is given by uv_async_send() and, for sockets, by the
+   * FreeRTOS-Plus-TCP IP task. The IP task gives it after it has queued the
+   * datagram, not before, so there's no window where we wake up too early,
+   * find nothing, and go back to sleep while a datagram is waiting.
+   */
+  if (xSemaphoreTake(loop->wakeup, ticks)) {
     uv__queue_move(&loop->async_handles, &queue);
     while (!uv__queue_empty(&queue)) {
       q = uv__queue_head(&queue);
@@ -276,6 +294,10 @@ static void uv__io_poll(uv_loop_t* loop, int timeout) {
           h->async_cb(h);
     }
   }
+#ifdef UV__FREERTOS_PLUS_TCP
+  /* Unconditionally, not just when woken up, because of uv__udp_io_blocked. */
+  uv__udp_io(loop);
+#endif
 }
 
 static void uv__update_time(uv_loop_t* loop) {
@@ -300,6 +322,8 @@ static int uv__backend_timeout(const uv_loop_t* loop) {
 }
 
 void uv__loop_close(uv_loop_t* loop) {
+  vSemaphoreDelete(loop->wakeup);
+  loop->wakeup = NULL;
 }
 
 int uv__loop_configure(uv_loop_t* loop, uv_loop_option option, va_list ap) {
@@ -330,7 +354,14 @@ int uv_loop_init(uv_loop_t* loop) {
   saved_data = loop->data;
   memset(loop, 0, sizeof(*loop));
   loop->data = saved_data;
-  loop->current_task = xTaskGetCurrentTaskHandle();
+
+#if configSUPPORT_STATIC_ALLOCATION == 1
+  loop->wakeup = xSemaphoreCreateBinaryStatic(&loop->wakeup_buf);
+#else
+  loop->wakeup = xSemaphoreCreateBinary();
+#endif
+  if (loop->wakeup == NULL)
+    return UV_ENOMEM;
 
   heap_init((struct heap*) &loop->timer_heap);
   uv__queue_init(&loop->async_handles);
@@ -339,6 +370,7 @@ int uv_loop_init(uv_loop_t* loop) {
   uv__queue_init(&loop->idle_handles);
   uv__queue_init(&loop->pending_queue);
   uv__queue_init(&loop->prepare_handles);
+  uv__queue_init(&loop->udp_handles);
   uv__update_time(loop);
 
   return 0;
@@ -429,11 +461,7 @@ int uv_async_init(uv_loop_t* loop, uv_async_t* handle, uv_async_cb async_cb) {
 }
 
 void uv__async_notify(uv_async_t* handle) {
-  TaskHandle_t current_task;
-
-  current_task = handle->loop->current_task;
-  if (current_task != NULL)
-    xTaskNotifyGiveIndexed(current_task, UV_FREERTOS_NOTIFY_INDEX);
+  uv__loop_wakeup(handle->loop);
 }
 
 static void uv__async_close(uv_async_t* handle) {
@@ -462,6 +490,11 @@ void uv_close(uv_handle_t* handle, uv_close_cb close_cb) {
   case UV_TIMER:
     uv__timer_close((uv_timer_t*) handle);
     break;
+#ifdef UV__FREERTOS_PLUS_TCP
+  case UV_UDP:
+    uv__udp_close((uv_udp_t*) handle);
+    break;
+#endif
   default:
     /* Do nothing. */
   }
