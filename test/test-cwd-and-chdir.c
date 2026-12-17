@@ -23,6 +23,46 @@
 #include "task.h"
 #include <string.h>
 
+#if defined(__linux__) && defined(__GLIBC__)
+# include <limits.h>
+# include <sys/stat.h>
+# include <unistd.h>
+
+
+static void check_long_cwd(size_t len) {
+  char path[1];
+  char name[201];
+  size_t size;
+  size_t i;
+  int r;
+
+  memset(name, 'x', sizeof(name) - 1);
+  name[sizeof(name) - 1] = '\0';
+
+  /* Descend past PATH_MAX using relative paths. */
+  for (i = 0; i <= PATH_MAX / sizeof(name); i++) {
+    ASSERT_OK(mkdir(name, 0700));
+    ASSERT_OK(uv_chdir(name));
+  }
+
+  /* The root directory already ends in a slash. */
+  if (len == 1)
+    len = 0;
+  len += i * sizeof(name);
+  size = sizeof(path);
+  r = uv_cwd(path, &size);
+
+  for (; i > 0; i--) {
+    ASSERT_OK(uv_chdir(".."));
+    ASSERT_OK(rmdir(name));
+  }
+
+  ASSERT_EQ(r, UV_ENOBUFS);
+  ASSERT_EQ(size, len + 1);
+}
+#endif
+
+
 #define PATHMAX 4096
 
 TEST_IMPL(cwd_and_chdir) {
@@ -52,6 +92,10 @@ TEST_IMPL(cwd_and_chdir) {
 
   ASSERT_EQ(size1, size2);
   ASSERT_OK(strcmp(buffer_orig, buffer_new));
+
+#if defined(__linux__) && defined(__GLIBC__)
+  check_long_cwd(size1);
+#endif
 
   return 0;
 }

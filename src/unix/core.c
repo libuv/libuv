@@ -768,8 +768,20 @@ int uv_cwd(char* buffer, size_t* size) {
   /* ...or into scratch space if the user's buffer is too small
    * so we can report how much space to provide on the next try.
    */
-  if (getcwd(scratch, sizeof(scratch)) == NULL)
+  if (getcwd(scratch, sizeof(scratch)) == NULL) {
+#if defined(__linux__) && defined(__GLIBC__)
+    /* glibc can resolve paths longer than PATH_MAX. */
+    if (errno == ERANGE) {
+      buffer = getcwd(NULL, 0);
+      if (buffer == NULL)
+        return UV__ERR(errno);
+      *size = strlen(buffer) + 1;
+      free(buffer);
+      return UV_ENOBUFS;
+    }
+#endif
     return UV__ERR(errno);
+  }
 
   buffer = scratch;
 
