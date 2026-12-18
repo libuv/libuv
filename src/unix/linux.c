@@ -477,6 +477,8 @@ int uv__io_uring_register(int fd, unsigned opcode, void* arg, unsigned nargs) {
   return syscall(__NR_io_uring_register, fd, opcode, arg, nargs);
 }
 
+static void uv__iou_flush(struct uv__iou* iou);
+
 int uv__iou_cancel(uv_loop_t* loop, uv_fs_t* req) {
   struct uv__io_uring_sync_cancel_reg reg;
   struct uv__iou* iou;
@@ -488,6 +490,8 @@ int uv__iou_cancel(uv_loop_t* loop, uv_fs_t* req) {
   iou = &uv__get_internal_fields(loop)->iou;
   if (iou->ringfd < 0)
     return UV_EBUSY;
+
+  uv__iou_flush(iou);
 
   memset(&reg, 0, sizeof(reg));
   reg.addr = (uintptr_t) req;
@@ -658,6 +662,8 @@ static void uv__iou_init(int epollfd,
   iou->sqelen = sqelen;
   iou->ringfd = ringfd;
   iou->in_flight = 0;
+  iou->sqhead_cached = 0;
+  iou->sqtail_pending = 0;
 
   if (no_sqarray)
     return;
@@ -805,15 +811,40 @@ int uv__io_check_fd(uv_loop_t* loop, int fd) {
 }
 
 
+static void uv__iou_flush(struct uv__iou* iou) {
+  uint32_t flags;
+
+  if (iou->ringfd < 0 || iou->sqtail_pending == *iou->sqtail)
+    return;
+
+  atomic_store_explicit((_Atomic uint32_t*) iou->sqtail,
+                        iou->sqtail_pending,
+                        memory_order_release);
+
+  /* Order tail store before sqflags load to avoid missing NEED_WAKEUP. */
+  atomic_thread_fence(memory_order_seq_cst);
+
+  flags = atomic_load_explicit((_Atomic uint32_t*) iou->sqflags,
+                               memory_order_acquire);
+
+  if (flags & UV__IORING_SQ_NEED_WAKEUP)
+    if (uv__io_uring_enter(iou->ringfd, 0, 0, UV__IORING_ENTER_SQ_WAKEUP))
+      if (errno != EOWNERDEAD)  /* Kernel bug. Harmless, ignore. */
+        perror("libuv: io_uring_enter(wakeup)");  /* Can't happen. */
+}
+
+
 /* Caller must initialize SQE and call uv__iou_submit(). */
 static struct uv__io_uring_sqe* uv__iou_get_sqe(struct uv__iou* iou,
                                                 uv_loop_t* loop,
                                                 uv_fs_t* req) {
   struct uv__io_uring_sqe* sqe;
-  uint32_t head;
   uint32_t tail;
   uint32_t mask;
   uint32_t slot;
+
+  if (iou->ringfd == -1)
+    return NULL;
 
   /* Lazily create the ring. State machine: -2 means uninitialized, -1 means
    * initialization failed. Anything else is a valid ring file descriptor.
@@ -825,22 +856,24 @@ static struct uv__io_uring_sqe* uv__iou_get_sqe(struct uv__iou* iou,
      */
     if (loop->flags & UV_LOOP_ENABLE_IO_URING_SQPOLL)
       if (uv__use_io_uring(UV__IORING_SETUP_SQPOLL))
-        uv__iou_init(loop->backend_fd, iou, 64, UV__IORING_SETUP_SQPOLL);
+        uv__iou_init(loop->backend_fd, iou, 256, UV__IORING_SETUP_SQPOLL);
 
-    if (iou->ringfd == -2)
+    if (iou->ringfd == -2) {
       iou->ringfd = -1;  /* "failed" */
+      return NULL;
+    }
   }
 
-  if (iou->ringfd == -1)
-    return NULL;
-
-  head = atomic_load_explicit((_Atomic uint32_t*) iou->sqhead,
-                              memory_order_acquire);
-  tail = *iou->sqtail;
+  tail = iou->sqtail_pending;
   mask = iou->sqmask;
 
-  if (tail - head == mask + 1)
-    return NULL;  /* No room in ring buffer. TODO(bnoordhuis) maybe flush it? */
+  if (tail - iou->sqhead_cached == mask + 1) {
+    uv__iou_flush(iou);
+    iou->sqhead_cached = atomic_load_explicit((_Atomic uint32_t*) iou->sqhead,
+                                              memory_order_acquire);
+    if (tail - iou->sqhead_cached == mask + 1)
+      return NULL;  /* No room in ring buffer. */
+  }
 
   slot = tail & mask;
   sqe = iou->sqe;
@@ -862,22 +895,7 @@ static struct uv__io_uring_sqe* uv__iou_get_sqe(struct uv__iou* iou,
 
 
 static void uv__iou_submit(struct uv__iou* iou) {
-  uint32_t flags;
-
-  atomic_store_explicit((_Atomic uint32_t*) iou->sqtail,
-                        *iou->sqtail + 1,
-                        memory_order_release);
-
-  /* Order tail store before sqflags load to avoid missing NEED_WAKEUP. */
-  atomic_thread_fence(memory_order_seq_cst);
-
-  flags = atomic_load_explicit((_Atomic uint32_t*) iou->sqflags,
-                               memory_order_acquire);
-
-  if (flags & UV__IORING_SQ_NEED_WAKEUP)
-    if (uv__io_uring_enter(iou->ringfd, 0, 0, UV__IORING_ENTER_SQ_WAKEUP))
-      if (errno != EOWNERDEAD)  /* Kernel bug. Harmless, ignore. */
-        perror("libuv: io_uring_enter(wakeup)");  /* Can't happen. */
+  iou->sqtail_pending++;
 }
 
 
@@ -1140,11 +1158,13 @@ int uv__iou_fs_statx(uv_loop_t* loop,
   struct uv__statx* statxbuf;
   struct uv__iou* iou;
 
+  iou = &uv__get_internal_fields(loop)->iou;
+  if (iou->ringfd == -1 || !(loop->flags & UV_LOOP_ENABLE_IO_URING_SQPOLL))
+    return 0;
+
   statxbuf = uv__malloc(sizeof(*statxbuf));
   if (statxbuf == NULL)
     return 0;
-
-  iou = &uv__get_internal_fields(loop)->iou;
 
   sqe = uv__iou_get_sqe(iou, loop, req);
   if (sqe == NULL) {
@@ -1307,6 +1327,9 @@ static void uv__poll_io_uring(uv_loop_t* loop, struct uv__iou* iou) {
   uv__metrics_inc_events(loop, nevents);
   if (uv__get_internal_fields(loop)->current_timeout == 0)
     uv__metrics_inc_events_waiting(loop, nevents);
+
+  /* Flush any SQEs queued by CQE callbacks before returning. */
+  uv__iou_flush(iou);
 }
 
 
@@ -1525,6 +1548,16 @@ void uv__io_poll(uv_loop_t* loop, int timeout) {
     if (ctl->ringfd != -1)
       while (*ctl->sqhead != *ctl->sqtail)
         uv__epoll_ctl_flush(epollfd, ctl, &prep);
+
+    if (iou->in_flight > 0) {
+      uv__iou_flush(iou);
+      if (loop->nfds == 0 &&
+          *iou->cqhead != atomic_load_explicit((_Atomic uint32_t*) iou->cqtail,
+                                               memory_order_acquire)) {
+        uv__poll_io_uring(loop, iou);
+        break;
+      }
+    }
 
     uv__io_poll_prepare(loop, NULL, timeout);
     nfds = epoll_pwait(epollfd, events, ARRAY_SIZE(events), timeout, sigmask);
