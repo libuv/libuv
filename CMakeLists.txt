@@ -566,6 +566,7 @@ if(LIBUV_BUILD_TESTS)
     test/benchmark-spawn.c
     test/benchmark-tcp-write-batch.c
     test/benchmark-thread.c
+    test/benchmark-timer-precision.c
     test/benchmark-udp-pummel.c
     test/blackhole-server.c
     test/echo-server.c
@@ -704,6 +705,7 @@ if(LIBUV_BUILD_TESTS)
        test/test-tcp-connect-timeout.c
        test/test-tcp-connect6-error.c
        test/test-tcp-create-socket-early.c
+       test/test-tcp-emulate-iocp.c
        test/test-tcp-flags.c
        test/test-tcp-oob.c
        test/test-tcp-open.c
