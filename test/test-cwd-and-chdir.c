@@ -53,5 +53,24 @@ TEST_IMPL(cwd_and_chdir) {
   ASSERT_EQ(size1, size2);
   ASSERT_OK(strcmp(buffer_orig, buffer_new));
 
+#ifdef _WIN32
+  if (buffer_orig[1] == ':') {
+    char root[] = "\\\\?\\C:\\";
+    unsigned int i;
+
+    root[4] = buffer_orig[0];
+    for (i = 0; i < 2; i++) {
+      root[2] = i == 0 ? '?' : '.';
+      ASSERT_OK(uv_chdir(root));
+      size2 = sizeof(buffer_new);
+      ASSERT_OK(uv_cwd(buffer_new, &size2));
+      ASSERT_STR_EQ(root, buffer_new);
+      ASSERT_EQ(strlen(root), size2);
+      ASSERT_OK(uv_chdir(buffer_new));
+    }
+    ASSERT_OK(uv_chdir(buffer_orig));
+  }
+#endif
+
   return 0;
 }
