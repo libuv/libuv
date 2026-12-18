@@ -170,6 +170,7 @@ test_run_tests_SOURCES = test/blackhole-server.c \
                          test/test-connect-unspecified.c \
                          test/test-connection-fail.c \
                          test/test-cwd-and-chdir.c \
+                         test/test-cpu-info.c \
                          test/test-default-loop-close.c \
                          test/test-delayed-accept.c \
                          test/test-dlerror.c \
