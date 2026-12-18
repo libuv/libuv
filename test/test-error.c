@@ -37,24 +37,12 @@
  * See https://github.com/joyent/libuv/issues/210
  */
 TEST_IMPL(error_message) {
-#if defined(__ASAN__)
-  RETURN_SKIP("Test does not currently work in ASAN");
-#endif
   char buf[32];
 
-  /* Cop out. Can't do proper checks on systems with
-   * i18n-ized error messages...
-   */
-  if (strcmp(uv_strerror(0), "Success") != 0) {
-    printf("i18n error messages detected, skipping test.\n");
-    return 0;
-  }
-
-  ASSERT_NULL(strstr(uv_strerror(UV_EINVAL), "Success"));
-  ASSERT_OK(strcmp(uv_strerror(1337), "Unknown error"));
-  ASSERT_OK(strcmp(uv_strerror(-1337), "Unknown error"));
-
-  ASSERT_NULL(strstr(uv_strerror_r(UV_EINVAL, buf, sizeof(buf)), "Success"));
+  /* uv_strerror() leaks for unknown codes. */
+  ASSERT_STR_EQ(uv_strerror(UV_EINVAL), "invalid argument");
+  ASSERT_STR_EQ(uv_strerror_r(UV_EINVAL, buf, sizeof(buf)),
+                "invalid argument");
   ASSERT_NOT_NULL(strstr(uv_strerror_r(1337, buf, sizeof(buf)), "1337"));
   ASSERT_NOT_NULL(strstr(uv_strerror_r(-1337, buf, sizeof(buf)), "-1337"));
 

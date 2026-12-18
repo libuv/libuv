@@ -66,6 +66,7 @@ TEST_IMPL(timer_from_check) {
   ASSERT_OK(uv_check_init(uv_default_loop(), &check_handle));
   ASSERT_OK(uv_check_start(&check_handle, check_cb));
   ASSERT_OK(uv_timer_init(uv_default_loop(), &timer_handle));
+  uv_update_time(uv_default_loop());
   ASSERT_OK(uv_timer_start(&timer_handle, timer_cb, 50, 0));
   ASSERT_OK(uv_run(uv_default_loop(), UV_RUN_DEFAULT));
   ASSERT_EQ(1, prepare_cb_called);

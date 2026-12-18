@@ -38,6 +38,8 @@ static int called_tcp_close_cb;
 static int called_timer_close_cb;
 static int called_timer_cb;
 
+static void timer_cb(uv_timer_t* handle);
+
 
 static void alloc_cb(uv_handle_t* handle, size_t size, uv_buf_t* buf) {
   buf->base = malloc(size);
@@ -67,6 +69,8 @@ static void read_cb(uv_stream_t* t, ssize_t nread, const uv_buf_t* buf) {
     }
     got_eof = 1;
     puts("got EOF");
+
+    ASSERT_OK(uv_timer_start(&timer, timer_cb, 100, 0));
   }
 }
 
@@ -159,8 +163,6 @@ TEST_IMPL(shutdown_eof) {
 
   r = uv_timer_init(uv_default_loop(), &timer);
   ASSERT_OK(r);
-
-  uv_timer_start(&timer, timer_cb, 100, 0);
 
   ASSERT_OK(uv_ip4_addr("127.0.0.1", TEST_PORT, &server_addr));
   r = uv_tcp_init(uv_default_loop(), &tcp);
