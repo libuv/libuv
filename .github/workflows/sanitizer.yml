@@ -7,6 +7,7 @@ on:
       - '!docs/**'
       - '!.**'
       - '.github/workflows/sanitizer.yml'
+      - '.github/scripts/win-dumps.ps1'
   push:
     branches:
       - v[0-9].*
@@ -101,6 +102,21 @@ jobs:
         run: |
           cmake -B build-ubsan -G Ninja -DBUILD_TESTING=ON -DUBSAN=ON -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_COMPILER=clang
           cmake --build build-ubsan
+      - name: Enable dumps of hung or crashed tests
+        run: ./.github/scripts/win-dumps.ps1 setup dumps
       - name: UBSAN Test
         run: |
           ./build-ubsan/uv_run_tests_a
+      - name: Backtraces of hung or crashed tests
+        if: ${{ !cancelled() }}
+        run: ./.github/scripts/win-dumps.ps1 backtrace dumps x64 build-ubsan
+      - name: Upload dumps
+        if: ${{ !cancelled() && hashFiles('dumps/*.dmp') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dumps-sanitizers-windows-UBSAN
+          path: |
+            dumps/
+            build-ubsan/uv_run_tests_a.exe
+            build-ubsan/uv_run_tests_a.pdb
+          retention-days: 7
