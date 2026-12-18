@@ -622,7 +622,7 @@ struct uv__req_write_extra_s {
   int exit_signal;                                                            \
   HANDLE wait_handle;                                                         \
   HANDLE process_handle;                                                      \
-  volatile char exit_cb_pending;
+  char reserved_; /* TODO: retained for ABI compatibility; remove me in v2.x. */
 
 #define UV_FS_PRIVATE_FIELDS                                                  \
   struct uv__work work_req;                                                   \
