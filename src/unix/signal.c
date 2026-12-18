@@ -167,7 +167,7 @@ static uv_signal_t* uv__signal_first_handle(int signum) {
   uv_signal_t* handle;
 
   lookup.signum = signum;
-  lookup.flags = 0;
+  lookup.u.fd = 0; /* used to store the one-shot flag */
   lookup.loop = NULL;
 
   handle = RB_NFIND(uv__signal_tree_s, &uv__signal_tree, &lookup);
@@ -347,6 +347,10 @@ int uv_signal_init(uv_loop_t* loop, uv_signal_t* handle) {
 
   uv__handle_init(loop, (uv_handle_t*) handle, UV_SIGNAL);
   handle->signum = 0;
+  /* Store the one-shot mode in u.fd so tree comparisons never read flags
+   * while generic handle operations update them outside the signal lock.
+   */
+  handle->u.fd = 0;
   handle->caught_signals = 0;
   handle->dispatched_signals = 0;
 
@@ -410,8 +414,7 @@ static int uv__signal_start(uv_signal_t* handle,
    * Also in case there's only one-shot handlers and a regular handler comes in.
    */
   first_handle = uv__signal_first_handle(signum);
-  if (first_handle == NULL ||
-      (!oneshot && (first_handle->flags & UV_SIGNAL_ONE_SHOT))) {
+  if (first_handle == NULL || (!oneshot && first_handle->u.fd)) {
     err = uv__signal_register_handler(signum, oneshot);
     if (err) {
       /* Registering the signal handler failed. Must be an invalid signal. */
@@ -421,8 +424,7 @@ static int uv__signal_start(uv_signal_t* handle,
   }
 
   handle->signum = signum;
-  if (oneshot)
-    handle->flags |= UV_SIGNAL_ONE_SHOT;
+  handle->u.fd = oneshot;
 
   RB_INSERT(uv__signal_tree_s, &uv__signal_tree, handle);
 
@@ -483,7 +485,7 @@ void uv__signal_event(uv_loop_t* loop, uv__io_t* w, unsigned int events) {
 
       handle->dispatched_signals++;
 
-      if (handle->flags & UV_SIGNAL_ONE_SHOT)
+      if (handle->u.fd)
         uv__signal_stop(handle);
     }
 
@@ -501,21 +503,15 @@ void uv__signal_event(uv_loop_t* loop, uv__io_t* w, unsigned int events) {
 
 
 static int uv__signal_compare(uv_signal_t* w1, uv_signal_t* w2) {
-  int f1;
-  int f2;
   /* Compare signums first so all watchers with the same signnum end up
    * adjacent.
    */
   if (w1->signum < w2->signum) return -1;
   if (w1->signum > w2->signum) return 1;
 
-  /* Handlers without UV_SIGNAL_ONE_SHOT set will come first, so if the first
-   * handler returned is a one-shot handler, the rest will be too.
-   */
-  f1 = w1->flags & UV_SIGNAL_ONE_SHOT;
-  f2 = w2->flags & UV_SIGNAL_ONE_SHOT;
-  if (f1 < f2) return -1;
-  if (f1 > f2) return 1;
+  /* Sort regular watchers before one-shot watchers. */
+  if (w1->u.fd < w2->u.fd) return -1;
+  if (w1->u.fd > w2->u.fd) return 1;
 
   /* Sort by loop pointer, so we can easily look up the first item after
    * { .signum = x, .loop = NULL }.
@@ -541,8 +537,6 @@ static void uv__signal_stop(uv_signal_t* handle) {
   uv_signal_t* removed_handle;
   sigset_t saved_sigmask;
   uv_signal_t* first_handle;
-  int rem_oneshot;
-  int first_oneshot;
   int ret;
 
   /* If the watcher wasn't started, this is a no-op. */
@@ -561,19 +555,15 @@ static void uv__signal_stop(uv_signal_t* handle) {
   first_handle = uv__signal_first_handle(handle->signum);
   if (first_handle == NULL) {
     uv__signal_unregister_handler(handle->signum);
-  } else {
-    rem_oneshot = handle->flags & UV_SIGNAL_ONE_SHOT;
-    first_oneshot = first_handle->flags & UV_SIGNAL_ONE_SHOT;
-    if (first_oneshot && !rem_oneshot) {
-      ret = uv__signal_register_handler(handle->signum, 1);
-      assert(ret == 0);
-      (void)ret;
-    }
+  } else if (first_handle->u.fd && !handle->u.fd) {
+    ret = uv__signal_register_handler(handle->signum, 1);
+    assert(ret == 0);
+    (void)ret;
   }
 
   uv__signal_unlock_and_unblock(&saved_sigmask);
 
   handle->signum = 0;
-  handle->flags &= ~UV_SIGNAL_ONE_SHOT;
+  handle->u.fd = 0;
   uv__handle_stop(handle);
 }
