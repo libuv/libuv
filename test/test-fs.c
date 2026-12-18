@@ -32,6 +32,7 @@
 #ifndef _WIN32
 # include <unistd.h> /* unlink, rmdir, etc. */
 #else
+# include <aclapi.h>
 # include <winioctl.h>
 # include <direct.h>
 # include <io.h>
@@ -4902,18 +4903,113 @@ TEST_FS_IMPL(fs_file_flag_no_buffering) {
 #endif
 
 #ifdef _WIN32
-int call_icacls(const char* command, ...) {
-    char icacls_command[1024];
-    va_list args;
+static DWORD reset_file_acl(const WCHAR* path) {
+  union {
+    ACL acl;
+    DWORD align;
+  } empty_dacl;
 
-    va_start(args, command);
-    vsnprintf(icacls_command, ARRAYSIZE(icacls_command), command, args);
-    va_end(args);
-    return system(icacls_command);
+  if (!InitializeAcl(&empty_dacl.acl, sizeof(empty_dacl.acl), ACL_REVISION))
+    return GetLastError();
+
+  return SetNamedSecurityInfoW((LPWSTR) path,
+                               SE_FILE_OBJECT,
+                               DACL_SECURITY_INFORMATION |
+                                 UNPROTECTED_DACL_SECURITY_INFORMATION,
+                               NULL,
+                               NULL,
+                               &empty_dacl.acl,
+                               NULL);
+}
+
+static DWORD set_file_readonly_acl(const WCHAR* path) {
+  union {
+    TOKEN_USER user;
+    BYTE buf[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+  } token_user;
+  EXPLICIT_ACCESSW ea;
+  HANDLE token;
+  DWORD len;
+  PACL dacl;
+  DWORD err;
+
+  if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+    return GetLastError();
+
+  len = sizeof(token_user);
+  if (!GetTokenInformation(token, TokenUser, &token_user, len, &len)) {
+    err = GetLastError();
+    CloseHandle(token);
+    return err;
+  }
+  CloseHandle(token);
+
+  memset(&ea, 0, sizeof(ea));
+  ea.grfAccessPermissions = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
+  ea.grfAccessMode = SET_ACCESS;
+  ea.grfInheritance = NO_INHERITANCE;
+  ea.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+  ea.Trustee.TrusteeType = TRUSTEE_IS_USER;
+  ea.Trustee.ptstrName = (LPWSTR) token_user.user.User.Sid;
+
+  dacl = NULL;
+  err = SetEntriesInAclW(1, &ea, NULL, &dacl);
+  if (err != ERROR_SUCCESS)
+    return err;
+
+  err = SetNamedSecurityInfoW((LPWSTR) path,
+                              SE_FILE_OBJECT,
+                              DACL_SECURITY_INFORMATION |
+                                PROTECTED_DACL_SECURITY_INFORMATION,
+                              NULL,
+                              NULL,
+                              dacl,
+                              NULL);
+  LocalFree(dacl);
+  return err;
+}
+
+static DWORD set_file_deny_all_acl(const WCHAR* path) {
+  union {
+    SID sid;
+    BYTE buf[SECURITY_MAX_SID_SIZE];
+  } everyone_sid;
+  EXPLICIT_ACCESSW ea;
+  DWORD sid_size;
+  PACL dacl;
+  DWORD err;
+
+  sid_size = sizeof(everyone_sid);
+  if (!CreateWellKnownSid(WinWorldSid, NULL, &everyone_sid, &sid_size))
+    return GetLastError();
+
+  memset(&ea, 0, sizeof(ea));
+  ea.grfAccessPermissions = FILE_ALL_ACCESS;
+  ea.grfAccessMode = DENY_ACCESS;
+  ea.grfInheritance = NO_INHERITANCE;
+  ea.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+  ea.Trustee.TrusteeType = TRUSTEE_IS_WELL_KNOWN_GROUP;
+  ea.Trustee.ptstrName = (LPWSTR) &everyone_sid;
+
+  dacl = NULL;
+  err = SetEntriesInAclW(1, &ea, NULL, &dacl);
+  if (err != ERROR_SUCCESS)
+    return err;
+
+  err = SetNamedSecurityInfoW((LPWSTR) path,
+                              SE_FILE_OBJECT,
+                              DACL_SECURITY_INFORMATION,
+                              NULL,
+                              NULL,
+                              dacl,
+                              NULL);
+  LocalFree(dacl);
+  return err;
 }
 
 TEST_FS_IMPL(fs_open_readonly_acl) {
-    uv_passwd_t pwd;
+    DWORD cleanup_err;
+    DWORD err;
     uv_fs_t req;
     int r;
 
@@ -4923,20 +5019,18 @@ TEST_FS_IMPL(fs_open_readonly_acl) {
         Based on Node.js test from
         https://github.com/nodejs/node/commit/3ba81e34e86a5c32658e218cb6e65b13e8326bc5
 
-        If anything goes wrong, you can delete the test_fle_icacls with:
+        If anything goes wrong, you can delete test_file_icacls with:
 
-            icacls test_file_icacls /remove "%USERNAME%" /inheritance:e
+            icacls test_file_icacls /reset
             attrib -r test_file_icacls
             del test_file_icacls
     */
 
     /* Setup - clear the ACL and remove the file */
     loop = uv_default_loop();
-    r = uv_os_get_passwd(&pwd);
-    ASSERT_OK(r);
-    call_icacls("icacls test_file_icacls /remove \"%s\" /inheritance:e",
-                pwd.username);
+    reset_file_acl(L"test_file_icacls");
     uv_fs_chmod(loop, &req, "test_file_icacls", S_IWUSR, NULL);
+    uv_fs_req_cleanup(&req);
     unlink("test_file_icacls");
 
     /* Create the file */
@@ -4955,51 +5049,51 @@ TEST_FS_IMPL(fs_open_readonly_acl) {
     uv_fs_req_cleanup(&close_req);
 
     /* Set up ACL */
-    r = call_icacls("icacls test_file_icacls /inheritance:r /remove \"%s\"",
-                    pwd.username);
-    if (r != 0) {
-        goto acl_cleanup;
-    }
-    r = call_icacls("icacls test_file_icacls /grant \"%s\":RX", pwd.username);
-    if (r != 0) {
+    r = 0;
+    err = set_file_readonly_acl(L"test_file_icacls");
+    if (err != ERROR_SUCCESS) {
         goto acl_cleanup;
     }
 
     /* Try opening the file */
     r = uv_fs_open(NULL, &open_req1, "test_file_icacls", UV_FS_O_RDONLY, 0,
                    NULL);
+    uv_fs_req_cleanup(&open_req1);
     if (r < 0) {
         goto acl_cleanup;
     }
-    uv_fs_req_cleanup(&open_req1);
     r = uv_fs_close(NULL, &close_req, open_req1.result, NULL);
+    uv_fs_req_cleanup(&close_req);
     if (r != 0) {
         goto acl_cleanup;
     }
-    uv_fs_req_cleanup(&close_req);
 
  acl_cleanup:
     /* Cleanup */
-    call_icacls("icacls test_file_icacls /remove \"%s\" /inheritance:e",
-                pwd.username);
+    cleanup_err = reset_file_acl(L"test_file_icacls");
+    uv_fs_chmod(loop, &req, "test_file_icacls", S_IWUSR, NULL);
+    uv_fs_req_cleanup(&req);
     unlink("test_file_icacls");
-    uv_os_free_passwd(&pwd);
+    ASSERT_EQ(err, ERROR_SUCCESS);
     ASSERT_OK(r);
+    ASSERT_EQ(cleanup_err, ERROR_SUCCESS);
     MAKE_VALGRIND_HAPPY(loop);
     return 0;
 }
 
 TEST_FS_IMPL(fs_stat_no_permission) {
-    uv_passwd_t pwd;
+    DWORD cleanup_err;
+    DWORD err;
     uv_fs_t req;
     int r;
-    char* filename = "test_file_no_permission.txt";
+    const char* filename = "test_file_no_permission.txt";
+    const WCHAR* filenamew = L"test_file_no_permission.txt";
 
     /* Setup - clear the ACL and remove the file */
     loop = uv_default_loop();
-    r = uv_os_get_passwd(&pwd);
-    ASSERT_OK(r);
-    call_icacls("icacls %s /remove *S-1-1-0:(F)", filename);
+    reset_file_acl(filenamew);
+    uv_fs_chmod(loop, &req, filename, S_IWUSR, NULL);
+    uv_fs_req_cleanup(&req);
     unlink(filename);
 
     /* Create the file */
@@ -5018,27 +5112,30 @@ TEST_FS_IMPL(fs_stat_no_permission) {
     uv_fs_req_cleanup(&close_req);
 
     /* Set up ACL */
-    r = call_icacls("icacls %s /deny *S-1-1-0:(F)", filename);
-    if (r != 0) {
+    r = 0;
+    err = set_file_deny_all_acl(filenamew);
+    if (err != ERROR_SUCCESS) {
         goto acl_cleanup;
     }
 
     /* Read file stats */
     r = uv_fs_stat(NULL, &req, filename, NULL);
+    uv_fs_req_cleanup(&req);
     if (r != 0) {
         goto acl_cleanup;
     }
 
-    uv_fs_req_cleanup(&req);
-
  acl_cleanup:
     /* Cleanup */
-    call_icacls("icacls %s /reset", filename);
+    cleanup_err = reset_file_acl(filenamew);
+    uv_fs_chmod(loop, &req, filename, S_IWUSR, NULL);
+    uv_fs_req_cleanup(&req);
     uv_fs_unlink(NULL, &unlink_req, filename, NULL);
     uv_fs_req_cleanup(&unlink_req);
     unlink(filename);
-    uv_os_free_passwd(&pwd);
+    ASSERT_EQ(err, ERROR_SUCCESS);
     ASSERT_OK(r);
+    ASSERT_EQ(cleanup_err, ERROR_SUCCESS);
     MAKE_VALGRIND_HAPPY(loop);
     return 0;
 }
