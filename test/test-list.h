@@ -324,6 +324,9 @@ TEST_DECLARE   (process_title)
 TEST_DECLARE   (process_title_big_argv)
 TEST_DECLARE   (process_title_threadsafe)
 TEST_DECLARE   (cwd_and_chdir)
+#if defined(__linux__) && defined(__GLIBC__)
+TEST_DECLARE   (cwd_long_path)
+#endif
 TEST_DECLARE   (get_memory)
 TEST_DECLARE   (get_passwd)
 #ifdef _WIN32
@@ -1058,6 +1061,9 @@ TASK_LIST_START
   TEST_ENTRY  (process_title_threadsafe)
 
   TEST_ENTRY  (cwd_and_chdir)
+#if defined(__linux__) && defined(__GLIBC__)
+  TEST_ENTRY  (cwd_long_path)
+#endif
 
   TEST_ENTRY  (get_memory)
 

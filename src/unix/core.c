@@ -754,12 +754,14 @@ ssize_t uv__recvmsg(int fd, struct msghdr* msg, int flags) {
 
 int uv_cwd(char* buffer, size_t* size) {
   char scratch[1 + UV__PATH_MAX];
+  char* path;
 
   if (buffer == NULL || size == NULL || *size == 0)
     return UV_EINVAL;
 
   /* Try to read directly into the user's buffer first... */
-  if (getcwd(buffer, *size) != NULL)
+  path = getcwd(buffer, *size);
+  if (path != NULL)
     goto fixup;
 
   if (errno != ERANGE)
@@ -768,21 +770,28 @@ int uv_cwd(char* buffer, size_t* size) {
   /* ...or into scratch space if the user's buffer is too small
    * so we can report how much space to provide on the next try.
    */
-  if (getcwd(scratch, sizeof(scratch)) == NULL)
+  path = getcwd(scratch, sizeof(scratch));
+#if defined(__linux__) && defined(__GLIBC__)
+  if (path == NULL && errno == ERANGE)
+    path = getcwd(NULL, 0);
+#endif
+  if (path == NULL)
     return UV__ERR(errno);
-
-  buffer = scratch;
 
 fixup:
 
-  *size = strlen(buffer);
+  *size = strlen(path);
 
-  if (*size > 1 && buffer[*size - 1] == '/') {
+  if (*size > 1 && path[*size - 1] == '/') {
     *size -= 1;
-    buffer[*size] = '\0';
+    path[*size] = '\0';
   }
 
-  if (buffer == scratch) {
+  if (path != buffer) {
+#if defined(__linux__) && defined(__GLIBC__)
+    if (path != scratch)
+      free(path); /* _Not_ uv__free. */
+#endif
     *size += 1;
     return UV_ENOBUFS;
   }

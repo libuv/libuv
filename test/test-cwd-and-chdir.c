@@ -23,6 +23,13 @@
 #include "task.h"
 #include <string.h>
 
+#if defined(__linux__) && defined(__GLIBC__)
+#include <limits.h>
+#include <stdlib.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 #define PATHMAX 4096
 
 TEST_IMPL(cwd_and_chdir) {
@@ -55,3 +62,46 @@ TEST_IMPL(cwd_and_chdir) {
 
   return 0;
 }
+
+
+#if defined(__linux__) && defined(__GLIBC__)
+TEST_IMPL(cwd_long_path) {
+  char root[] = "test_file_cwd_XXXXXX";
+  char component[201];
+  char buffer[2 * PATH_MAX];
+  size_t needed;
+  size_t size;
+  int result;
+  int levels;
+  int i;
+
+  ASSERT_NOT_NULL(mkdtemp(root));
+  ASSERT_OK(uv_chdir(root));
+  memset(component, 'd', sizeof(component) - 1);
+  component[sizeof(component) - 1] = '\0';
+  levels = PATH_MAX / sizeof(component) + 1;
+  for (i = 0; i < levels; i++) {
+    ASSERT_OK(mkdir(component, 0700));
+    ASSERT_OK(uv_chdir(component));
+  }
+
+  needed = 1;
+  result = uv_cwd(buffer, &needed);
+
+  size = sizeof(buffer);
+  ASSERT_OK(uv_cwd(buffer, &size));
+
+  for (i = 0; i < levels; i++) {
+    ASSERT_OK(uv_chdir(".."));
+    ASSERT_OK(rmdir(component));
+  }
+  ASSERT_OK(uv_chdir(".."));
+  ASSERT_OK(rmdir(root));
+
+  ASSERT_GT(size, PATH_MAX);
+  ASSERT_EQ(result, UV_ENOBUFS);
+  ASSERT_EQ(needed, size + 1);
+
+  return 0;
+}
+#endif
