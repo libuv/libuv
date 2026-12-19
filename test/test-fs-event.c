@@ -42,6 +42,8 @@ static int close_cb_called;
 static int fs_event_created;
 static int fs_event_removed;
 static int fs_event_cb_called;
+static int fs_event_immediate_cb_called;
+static int fs_event_in_cb_cb_called;
 #if defined(PATH_MAX)
 static char fs_event_filename[PATH_MAX];
 #else
@@ -363,6 +365,46 @@ static void fs_event_cb_file(uv_fs_event_t* handle, const char* filename,
   uv_close((uv_handle_t*)handle, close_cb);
 }
 
+static void fs_event_cb_file_immediate(uv_fs_event_t* handle,
+                                       const char* filename,
+                                       int events,
+                                       int status) {
+  ++fs_event_immediate_cb_called;
+  ASSERT_PTR_EQ(handle, &fs_event);
+  ASSERT_OK(status);
+  ASSERT_EQ(events, UV_CHANGE);
+  #if defined(__APPLE__) || defined(_WIN32) || defined(__linux__)
+  ASSERT_OK(strcmp(filename, "watch_immediate"));
+  #else
+  ASSERT(filename == NULL || strcmp(filename, "watch_immediate") == 0);
+  #endif
+  ASSERT_OK(uv_fs_event_stop(handle));
+  uv_close((uv_handle_t*) handle, close_cb);
+}
+
+static void fs_event_cb_file_modified_in_cb(uv_fs_event_t* handle,
+                                            const char* filename,
+                                            int events,
+                                            int status) {
+  ++fs_event_in_cb_cb_called;
+  ASSERT_PTR_EQ(handle, &fs_event);
+  ASSERT_OK(status);
+  ASSERT_NE(0, events);
+  #if defined(__APPLE__) || defined(_WIN32) || defined(__linux__)
+  ASSERT_OK(strcmp(filename, "watch_in_cb"));
+  #else
+  ASSERT(filename == NULL || strcmp(filename, "watch_in_cb") == 0);
+  #endif
+  if (fs_event_in_cb_cb_called == 1) {
+    ASSERT_EQ(events, UV_CHANGE);
+    /* Must be reported even though it happens before this callback returns. */
+    touch_file("watch_dir/watch_in_cb");
+    return;
+  }
+  ASSERT_OK(uv_fs_event_stop(handle));
+  uv_close((uv_handle_t*) handle, close_cb);
+}
+
 static void fs_event_cb_file_current_dir(uv_fs_event_t* handle,
   const char* filename, int events, int status) {
   ++fs_event_cb_called;
@@ -559,6 +601,76 @@ TEST_IMPL(fs_event_watch_delete_dir_win) {
 }
 #endif
 
+#ifdef _WIN32
+static int fs_event_cb_del_file_perm_got_enoent;
+
+static void fs_event_cb_del_file_perm(uv_fs_event_t* handle,
+                                      const char* filename,
+                                      int events,
+                                      int status) {
+  /* A deleted parent directory must not surface as a UV_EPERM storm
+   * (libuv/libuv#5399); the watch is torn down with a single UV_ENOENT. */
+  ASSERT_NE(status, UV_EPERM);
+  if (status == 0 && (events & UV_RENAME) && filename != NULL)
+    ASSERT_STR_EQ(filename, "a.txt");
+  if (status == UV_ENOENT) {
+    fs_event_cb_del_file_perm_got_enoent = 1;
+    uv_close((uv_handle_t*)handle, close_cb);
+  }
+}
+
+static void fs_event_del_file_and_dir(uv_timer_t* handle) {
+  int r;
+
+  /* Remove the watched file, then its parent directory, so the watch ends up
+   * pointing at a directory that has been deleted. */
+  r = delete_file("watch_del_file_dir/a.txt");
+  ASSERT_OK(r);
+  r = delete_dir("watch_del_file_dir");
+  ASSERT_OK(r);
+
+  uv_close((uv_handle_t*)handle, close_cb);
+}
+
+TEST_IMPL(fs_event_watch_delete_file_win) {
+  uv_loop_t* loop = uv_default_loop();
+  int r;
+
+  /* Setup */
+  fs_event_cb_del_file_perm_got_enoent = 0;
+  fs_event_unlink_files(NULL);
+  delete_file("watch_del_file_dir/a.txt");
+  delete_dir("watch_del_file_dir/");
+  create_dir("watch_del_file_dir");
+  create_file("watch_del_file_dir/a.txt");
+
+  r = uv_fs_event_init(loop, &fs_event);
+  ASSERT_OK(r);
+  r = uv_fs_event_start(&fs_event,
+                        fs_event_cb_del_file_perm,
+                        "watch_del_file_dir/a.txt",
+                        0);
+  ASSERT_OK(r);
+  r = uv_timer_init(loop, &timer);
+  ASSERT_OK(r);
+  r = uv_timer_start(&timer, fs_event_del_file_and_dir, 100, 0);
+  ASSERT_OK(r);
+
+  uv_run(loop, UV_RUN_DEFAULT);
+
+  ASSERT_EQ(1, fs_event_cb_del_file_perm_got_enoent);
+  ASSERT_EQ(2, close_cb_called);
+
+  /* Cleanup */
+  fs_event_unlink_files(NULL);
+  delete_file("watch_del_file_dir/a.txt");
+  delete_dir("watch_del_file_dir/");
+
+  MAKE_VALGRIND_HAPPY(loop);
+  return 0;
+}
+#endif
+
 
 TEST_IMPL(fs_event_watch_dir_recursive) {
 #if defined(__APPLE__) && defined(__TSAN__)
@@ -703,6 +815,103 @@ TEST_IMPL(fs_event_watch_dir_recursive_burst) {
 
   /* Cleanup */
   burst_delete_files();
+
+  MAKE_VALGRIND_HAPPY(loop);
+  return 0;
+#endif
+}
+
+#ifdef _WIN32
+#define ACCESS_DIR "watch_dir_access"
+#define ACCESS_STALE ACCESS_DIR "/stale"
+#define ACCESS_MARKER ACCESS_DIR "/marker"
+
+static void fs_event_cb_access(uv_fs_event_t* handle,
+                               const char* filename,
+                               int events,
+                               int status) {
+  ASSERT_OK(status);
+  ASSERT_EQ(UV_CHANGE, events);
+  /* Events arrive in order, so a reported read would come before this. */
+  ASSERT_STR_EQ(filename, "marker");
+  ++fs_event_cb_called;
+  uv_close((uv_handle_t*) handle, close_cb);
+}
+
+static void access_delete_files(void) {
+  delete_file(ACCESS_STALE);
+  delete_file(ACCESS_MARKER);
+  delete_dir(ACCESS_DIR);
+}
+#endif
+
+TEST_IMPL(fs_event_watch_dir_ignore_access) {
+#ifndef _WIN32
+  RETURN_SKIP("Tests the Windows ReadDirectoryChangesW filter.");
+#else
+  uv_loop_t* loop;
+  uv_fs_t req;
+  uv_file file;
+  uv_buf_t buf;
+  char data[4];
+  double atime;
+  double mtime;
+  int r;
+
+  loop = uv_default_loop();
+  access_delete_files();
+  create_dir(ACCESS_DIR);
+  create_file(ACCESS_STALE);
+  touch_file(ACCESS_STALE);
+  create_file(ACCESS_MARKER);
+
+  /* NTFS only writes the access time back once the stored one is more than
+     an hour old. */
+  r = uv_fs_stat(NULL, &req, ACCESS_STALE, NULL);
+  ASSERT_OK(r);
+  mtime = req.statbuf.st_mtim.tv_sec + req.statbuf.st_mtim.tv_nsec / 1e9;
+  atime = mtime - 2 * 3600;
+  uv_fs_req_cleanup(&req);
+  r = uv_fs_utime(NULL, &req, ACCESS_STALE, atime, mtime, NULL);
+  ASSERT_OK(r);
+  uv_fs_req_cleanup(&req);
+
+  r = uv_fs_event_init(loop, &fs_event);
+  ASSERT_OK(r);
+  r = uv_fs_event_start(&fs_event, fs_event_cb_access, ACCESS_DIR, 0);
+  ASSERT_OK(r);
+
+  r = uv_fs_open(NULL, &req, ACCESS_STALE, UV_FS_O_RDONLY, 0, NULL);
+  ASSERT_GE(r, 0);
+  file = r;
+  uv_fs_req_cleanup(&req);
+  buf = uv_buf_init(data, sizeof(data));
+  r = uv_fs_read(NULL, &req, file, &buf, 1, -1, NULL);
+  ASSERT_GT(r, 0);
+  uv_fs_req_cleanup(&req);
+  r = uv_fs_close(NULL, &req, file, NULL);
+  ASSERT_OK(r);
+  uv_fs_req_cleanup(&req);
+
+  r = uv_fs_stat(NULL, &req, ACCESS_STALE, NULL);
+  ASSERT_OK(r);
+  if (req.statbuf.st_atim.tv_sec < (long) (mtime - 3600)) {
+    uv_fs_req_cleanup(&req);
+    uv_close((uv_handle_t*) &fs_event, close_cb);
+    uv_run(loop, UV_RUN_DEFAULT);
+    access_delete_files();
+    MAKE_VALGRIND_HAPPY(loop);
+    RETURN_SKIP("Last access time updates are disabled.");
+  }
+  uv_fs_req_cleanup(&req);
+
+  touch_file(ACCESS_MARKER);
+  uv_run(loop, UV_RUN_DEFAULT);
+
+  ASSERT_EQ(1, fs_event_cb_called);
+  ASSERT_EQ(1, close_cb_called);
+
+  access_delete_files();
 
   MAKE_VALGRIND_HAPPY(loop);
   return 0;
@@ -868,6 +1077,82 @@ TEST_IMPL(fs_event_watch_file) {
   /* Cleanup */
   delete_file("watch_dir/file2");
   delete_file("watch_dir/file1");
+  delete_dir("watch_dir/");
+
+  MAKE_VALGRIND_HAPPY(loop);
+  return 0;
+}
+
+TEST_IMPL(fs_event_watch_file_immediate) {
+#if defined(NO_FS_EVENTS)
+  RETURN_SKIP(NO_FS_EVENTS);
+#endif
+
+  uv_loop_t* loop = uv_default_loop();
+  int r;
+
+  delete_file("watch_dir/watch_immediate");
+  delete_dir("watch_dir/");
+  create_dir("watch_dir");
+  create_file("watch_dir/watch_immediate");
+
+  fs_event_immediate_cb_called = 0;
+
+  r = uv_fs_event_init(loop, &fs_event);
+  ASSERT_OK(r);
+  r = uv_fs_event_start(&fs_event,
+                        fs_event_cb_file_immediate,
+                        "watch_dir/watch_immediate",
+                        0);
+  ASSERT_OK(r);
+
+  /* The event must not depend on a later event-loop tick to install
+   * the watch. */
+  touch_file("watch_dir/watch_immediate");
+
+  uv_run(loop, UV_RUN_DEFAULT);
+
+  ASSERT_EQ(1, fs_event_immediate_cb_called);
+
+  delete_file("watch_dir/watch_immediate");
+  delete_dir("watch_dir/");
+
+  MAKE_VALGRIND_HAPPY(loop);
+  return 0;
+}
+
+TEST_IMPL(fs_event_watch_file_modified_in_cb) {
+#if defined(NO_FS_EVENTS)
+  RETURN_SKIP(NO_FS_EVENTS);
+#endif
+
+#if defined(__sun)
+  /* Solaris appears to lose file changes made inside the callback too. */
+  RETURN_SKIP("File changes inside the callback may be lost on Solaris.");
+#endif
+
+  uv_loop_t* loop = uv_default_loop();
+
+  delete_file("watch_dir/watch_in_cb");
+  delete_dir("watch_dir/");
+  create_dir("watch_dir");
+  create_file("watch_dir/watch_in_cb");
+
+  fs_event_in_cb_cb_called = 0;
+
+  ASSERT_OK(uv_fs_event_init(loop, &fs_event));
+  ASSERT_OK(uv_fs_event_start(&fs_event,
+                              fs_event_cb_file_modified_in_cb,
+                              "watch_dir/watch_in_cb",
+                              0));
+
+  touch_file("watch_dir/watch_in_cb");
+
+  ASSERT_OK(uv_run(loop, UV_RUN_DEFAULT));
+
+  ASSERT_EQ(2, fs_event_in_cb_cb_called);
+
+  delete_file("watch_dir/watch_in_cb");
   delete_dir("watch_dir/");
 
   MAKE_VALGRIND_HAPPY(loop);
@@ -1065,6 +1350,77 @@ TEST_IMPL(fs_event_watch_file_exclusively_locked) {
 
   ASSERT(CloseHandle(lock));
   delete_file("watch_file");
+
+  MAKE_VALGRIND_HAPPY(loop);
+  return 0;
+}
+
+static int fs_event_smb_cb_called;
+
+static void fs_event_cb_smb(uv_fs_event_t* handle,
+                            const char* filename,
+                            int events,
+                            int status) {
+  ASSERT_OK(status);
+  fs_event_smb_cb_called++;
+  uv_close((uv_handle_t*) handle, close_cb);
+}
+
+static void timer_cb_smb(uv_timer_t* handle) {
+  if (fs_event_smb_cb_called == 2)
+    uv_close((uv_handle_t*) handle, close_cb);
+  else
+    touch_file("watch_file_smb");
+}
+
+TEST_IMPL(fs_event_watch_smb_loopback) {
+  /* On a volume whose label is longer than 3 characters, the first
+   * ReadDirectoryChangesW() completion over SMB used to fail with
+   * ERROR_MORE_DATA. Reach the current directory through the
+   * administrative share to get there over SMB.
+   */
+  uv_fs_event_t watchers[2];
+  uv_loop_t* loop;
+  char cwd[1024];
+  char dir[1100];
+  char file[1200];
+  char label[MAX_PATH + 1];
+  char root[] = "?:\\";
+  size_t size;
+
+  size = sizeof(cwd);
+  ASSERT_OK(uv_cwd(cwd, &size));
+  if (size < 3 || cwd[1] != ':' || cwd[2] != '\\')
+    RETURN_SKIP("Current directory is not on a drive letter.");
+
+  root[0] = cwd[0];
+  if (!GetVolumeInformationA(root, label, sizeof(label),
+                             NULL, NULL, NULL, NULL, 0) ||
+      strlen(label) <= 3)
+    RETURN_SKIP("Needs a volume label longer than 3 characters.");
+
+  snprintf(dir, sizeof(dir), "\\\\localhost\\%c$%s", cwd[0], cwd + 2);
+  snprintf(file, sizeof(file), "%s\\watch_file_smb", dir);
+
+  create_file("watch_file_smb");
+  if (GetFileAttributesA(file) == INVALID_FILE_ATTRIBUTES) {
+    delete_file("watch_file_smb");
+    RETURN_SKIP("Administrative share is not reachable.");
+  }
+
+  loop = uv_default_loop();
+  ASSERT_OK(uv_fs_event_init(loop, watchers + 0));
+  ASSERT_OK(uv_fs_event_start(watchers + 0, fs_event_cb_smb, file, 0));
+  ASSERT_OK(uv_fs_event_init(loop, watchers + 1));
+  ASSERT_OK(uv_fs_event_start(watchers + 1, fs_event_cb_smb, dir, 0));
+  ASSERT_OK(uv_timer_init(loop, &timer));
+  ASSERT_OK(uv_timer_start(&timer, timer_cb_smb, 100, 100));
+
+  ASSERT_OK(uv_run(loop, UV_RUN_DEFAULT));
+  ASSERT_EQ(2, fs_event_smb_cb_called);
+  ASSERT_EQ(3, close_cb_called);
+
+  delete_file("watch_file_smb");
 
   MAKE_VALGRIND_HAPPY(loop);
   return 0;

@@ -58,7 +58,6 @@ static void uv__fs_event_queue_readdirchanges(uv_loop_t* loop,
                                FILE_NOTIFY_CHANGE_ATTRIBUTES   |
                                FILE_NOTIFY_CHANGE_SIZE         |
                                FILE_NOTIFY_CHANGE_LAST_WRITE   |
-                               FILE_NOTIFY_CHANGE_LAST_ACCESS  |
                                FILE_NOTIFY_CHANGE_CREATION     |
                                FILE_NOTIFY_CHANGE_SECURITY,
                              NULL,
@@ -315,22 +314,27 @@ short_path_done:
     /* Open the containing directory and watch that instead. Events for
      * other files are filtered out in uv__process_fs_event_req().
      * Not super efficient but c'est ça.
+     *
+     * As for a directory, query it on a synchronous handle and reopen that
+     * for watching: on SMB shares, querying the overlapped handle makes the
+     * first ReadDirectoryChangesW() completion fail with ERROR_MORE_DATA.
      */
-    dir_handle = CreateFileW(dir,
-                             FILE_LIST_DIRECTORY,
-                             FILE_SHARE_READ|FILE_SHARE_DELETE|FILE_SHARE_WRITE,
-                             NULL,
-                             OPEN_EXISTING,
-                             FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OVERLAPPED,
-                             NULL);
+    CloseHandle(file_handle);
+    file_handle = CreateFileW(dir,
+                              FILE_READ_ATTRIBUTES,
+                              FILE_SHARE_READ|FILE_SHARE_DELETE|FILE_SHARE_WRITE,
+                              NULL,
+                              OPEN_EXISTING,
+                              FILE_FLAG_BACKUP_SEMANTICS,
+                              NULL);
     uv__free(dir);
     dir = NULL;
-    if (dir_handle == INVALID_HANDLE_VALUE) {
+    if (file_handle == INVALID_HANDLE_VALUE) {
       last_error = GetLastError();
       goto error;
     }
 
-    if (!GetFileInformationByHandle(dir_handle, &info)) {
+    if (!GetFileInformationByHandle(file_handle, &info)) {
       last_error = GetLastError();
       goto error;
     }
@@ -345,6 +349,14 @@ short_path_done:
       last_error = ERROR_DIRECTORY;
       goto error;
     }
+
+    last_error = uv__reopen_file(file_handle,
+                                 FILE_LIST_DIRECTORY | SYNCHRONIZE,
+                                 FILE_SHARE_READ|FILE_SHARE_DELETE|FILE_SHARE_WRITE,
+                                 0,
+                                 &dir_handle);
+    if (last_error)
+      goto error;
   }
 
   CloseHandle(file_handle);
@@ -393,7 +405,6 @@ short_path_done:
                                FILE_NOTIFY_CHANGE_ATTRIBUTES   |
                                FILE_NOTIFY_CHANGE_SIZE         |
                                FILE_NOTIFY_CHANGE_LAST_WRITE   |
-                               FILE_NOTIFY_CHANGE_LAST_ACCESS  |
                                FILE_NOTIFY_CHANGE_CREATION     |
                                FILE_NOTIFY_CHANGE_SECURITY,
                              NULL,
@@ -681,7 +692,6 @@ void uv__process_fs_event_req(uv_loop_t* loop, uv_req_t* req,
      */
     FILE_STANDARD_INFO info;
     if (err == ERROR_ACCESS_DENIED &&
-        handle->dirw != NULL &&
         GetFileInformationByHandleEx(handle->dir_handle,
                                      FileStandardInfo,
                                      &info,
@@ -689,7 +699,14 @@ void uv__process_fs_event_req(uv_loop_t* loop, uv_req_t* req,
         info.Directory &&
         info.DeletePending) {
       dir_event_detected = 1;
-      uv__convert_utf16_to_utf8(handle->dirw, -1, &filename);
+      /*
+       * dirw is NULL for a file watch, in which case the watched name is the
+       * file, not the directory.
+       */
+      if (handle->dirw != NULL)
+        uv__convert_utf16_to_utf8(handle->dirw, -1, &filename);
+      else
+        uv__convert_utf16_to_utf8(handle->filew, -1, &filename);
       handle->cb(handle, filename, UV_RENAME, 0);
       uv__free(filename);
       filename = NULL;

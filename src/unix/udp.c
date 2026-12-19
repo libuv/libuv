@@ -160,7 +160,7 @@ static int uv__udp_recvmsg_errqueue(uv_udp_t* handle,
 
       offender = SO_EE_OFFENDER(serr);
       handle->recv_cb(handle,
-                      UV__ERR(serr->ee_errno),
+                      UV__ERR((int) serr->ee_errno),
                       buf,
                       offender,
                       flags);
@@ -182,16 +182,12 @@ void uv__udp_io(uv_loop_t* loop, uv__io_t* w, unsigned int revents) {
   if (revents & POLLERR)
     revents |= POLLIN | POLLOUT;
 
-  if (revents & (POLLIN | POLLERR))
+  if (revents & POLLIN)
     uv__udp_recvmsg(handle, 0);
 
   /* Just Linux support for now. */
 #if defined(__linux__)
-  /* Guard against the case where the POLLIN callback above (e.g. via
-   * uv_udp_recv_stop + uv_close) already cleared recv_cb in the same
-   * revents iteration.  uv__udp_recvmsg asserts recv_cb != NULL, so
-   * calling it with a NULL recv_cb would be wrong regardless of POLLERR. */
-  if ((revents & POLLERR) && uv__is_active(handle) && handle->recv_cb != NULL)
+  if ((revents & POLLERR) && uv__is_active(handle))
     uv__udp_recvmsg(handle, MSG_ERRQUEUE);
 #endif
 
@@ -303,7 +299,12 @@ static void uv__udp_recvmsg(uv_udp_t* handle, int flag) {
   char control[256];
 #endif
 
-  assert(handle->recv_cb != NULL);
+  /* Not reading: the handle is send-only, or a callback earlier in this
+   * uv__udp_io() call stopped it. A POLLERR is then left to the send path.
+   */
+  if (handle->recv_cb == NULL)
+    return;
+
   assert(handle->alloc_cb != NULL);
 
   /* Prevent loop starvation when the data comes in as fast as (or faster than)
@@ -317,7 +318,7 @@ static void uv__udp_recvmsg(uv_udp_t* handle, int flag) {
     if (buf.base == NULL || buf.len == 0) {
       /* alloc_cb is not supposed to stop or close the handle (see the
        * uv_alloc_cb documentation) but guard against it anyway, same as
-       * the POLLERR check in uv__udp_io() above.
+       * the recv_cb check at the top of this function.
        */
       if (handle->recv_cb != NULL)
         handle->recv_cb(handle, UV_ENOBUFS, &buf, NULL, 0);
@@ -1427,11 +1428,14 @@ static int uv__udp_sendmsgv(int fd,
   (defined(__sun__) && defined(MSG_WAITFORONE)) || defined(__QNX__)
   if (count > 1) {
     for (i = 0; i < count; /*empty*/) {
+      unsigned int j, k, n;
       struct mmsghdr m[20];
-      unsigned int n;
 
-      for (n = 0; i < count && n < ARRAY_SIZE(m); i++, n++)
-        if ((r = uv__udp_prep_pkt(&m[n].msg_hdr, bufs[i], nbufs[i], addrs[i])))
+      n = count - i;
+      if (n > ARRAY_SIZE(m))
+        n = ARRAY_SIZE(m);
+      for (j = i, k = 0; k < n; j++, k++)
+        if ((r = uv__udp_prep_pkt(&m[k].msg_hdr, bufs[j], nbufs[j], addrs[j])))
           goto exit;
 
       do

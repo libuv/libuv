@@ -88,7 +88,6 @@ enum {
   UV_HANDLE_LISTENING                   = 0x00000040,
   UV_HANDLE_CONNECTION                  = 0x00000080,
   UV_HANDLE_SHUT                        = 0x00000200,
-  UV_HANDLE_READ_EOF                    = 0x00000800,
 
   /* Used by streams and UDP handles. */
   UV_HANDLE_READING                     = 0x00001000,
@@ -255,6 +254,10 @@ void uv__timer_close(uv_timer_t* handle);
 
 void uv__process_title_cleanup(void);
 void uv__signal_cleanup(void);
+#ifdef _WIN32
+/* Undo the process-wide setup that uv__once_init() performs. */
+void uv__once_cleanup(void);
+#endif
 void uv__threadpool_cleanup(void);
 
 #define uv__has_active_reqs(loop)                                             \

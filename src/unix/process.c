@@ -78,6 +78,10 @@ extern char **environ;
 # include <grp.h>
 #endif
 
+#if defined(__NetBSD__)
+# include <sys/sysctl.h>
+#endif
+
 #if defined(__linux__) && !defined(__ANDROID__)
 # include <sched.h>
 #endif
@@ -459,6 +463,10 @@ static void uv__process_child_init(const uv_process_options_t* options,
   if (sigprocmask(SIG_SETMASK, &signewset, NULL) != 0)
     abort();
 
+  /* glibc's execvp() can return -1 without setting errno when every PATH
+   * entry is >= PATH_MAX; seed errno so uv__write_errno() reports UV_ENOENT
+   * instead of 0 or a stale error. */
+  errno = ENOENT;
 #ifdef __MVS__
   execvpe(options->file, options->args, environ);
 #else
@@ -491,6 +499,71 @@ static void uv__spawn_init_can_use_setsid(void) {
 #endif
 
 
+#if defined(__NetBSD__)
+/* Until PR kern/60653 was fixed, posix_spawn() left the stack base of the
+ * new image in the calling process: getcontext() in the parent and
+ * AT_STACKBASE in the child then point outside the actual stack, which
+ * breaks garbage collectors that scan the stack. The fix is in 11.99.8,
+ * 11.1 and 10.3. Check the running kernel, not the headers.
+ */
+static int uv__spawn_netbsd_stackbase_fixed(void) {
+  int which[] = {CTL_KERN, KERN_OSREV};
+  int rev;
+  size_t len;
+
+  len = sizeof(rev);
+  if (sysctl(which, ARRAY_SIZE(which), &rev, &len, NULL, 0))
+    return 0;
+
+  if (rev >= 1199000800)  /* 11.99.8 */
+    return 1;
+  if (rev >= 1199000000)
+    return 0;
+  if (rev >= 1101000000)  /* 11.1 */
+    return 1;
+  if (rev >= 1100000000)
+    return 0;
+  return rev >= 1003000000;  /* 10.3 */
+}
+#endif
+
+
+#if defined(__DragonFly__)
+static int uv__spawn_set_posix_spawn_attrs(posix_spawnattr_t* attrs,
+                                           const uv_process_options_t* options);
+
+/* DragonFly's posix_spawn() resets signals 1 to _SIG_MAXSIG inclusive when
+ * POSIX_SPAWN_SETSIGDEF is set, but sigaction() rejects _SIG_MAXSIG itself,
+ * so the full set that libuv passes makes every spawn fail with EINVAL. The
+ * libc fix did not change __DragonFly_version, so try it: spawn an empty
+ * path with the attributes libuv uses. A fixed libc gets as far as exec and
+ * fails with ENOENT, a broken one fails before that with EINVAL.
+ */
+static int uv__spawn_dragonfly_sigdefault_works(void) {
+  uv_process_options_t options;
+  posix_spawnattr_t attrs;
+  char* args[] = { "", NULL };
+  pid_t pid;
+  int status;
+  int err;
+
+  memset(&options, 0, sizeof(options));
+  if (uv__spawn_set_posix_spawn_attrs(&attrs, &options))
+    return 0;
+
+  /* The child is created before the error is known, so reap it either way. */
+  pid = -1;
+  err = posix_spawn(&pid, "", NULL, &attrs, args, environ);
+  (void) posix_spawnattr_destroy(&attrs);
+
+  if (pid > 0)
+    while (waitpid(pid, &status, 0) == -1 && errno == EINTR);
+
+  return err == ENOENT;
+}
+#endif
+
+
 #if defined(__linux__) && !defined(__ANDROID__)
 static int uv__spawn_probe_clone_vm(void* arg) {
   (void) arg;
@@ -505,8 +578,17 @@ static void uv__spawn_init_posix_spawn(void) {
    * Unices in that it returns 0 instead of EACCES or ENOENT for paths
    * that don't exist. See https://github.com/libuv/libuv/issues/5240.
    */
+#elif defined(__sun) && !defined(__illumos__)
+  /* Solaris posix_spawn() may return ENOENT when an already started
+   * shell cannot find its command. Use fork() to preserve the shell
+   * exit status.
+   */
 #else
-#if !defined(__linux__) && !defined(_AIX) && !defined(__PASE__)
+#if defined(__DragonFly__)
+  posix_spawn_works = uv__spawn_dragonfly_sigdefault_works();
+#elif defined(__NetBSD__)
+  posix_spawn_works = uv__spawn_netbsd_stackbase_fixed();
+#elif !defined(__linux__) && !defined(_AIX) && !defined(__PASE__)
   posix_spawn_works = 1;
 #elif !defined(__ANDROID__)
 #if defined(__linux__)
@@ -728,7 +810,7 @@ static int uv__spawn_set_posix_spawn_file_actions(
        * FD_CLOEXEC flag set. */
       if (child_fds[fd2] == use_fd) {
         use_fd++;
-        fd2 = 0;
+        fd2 = -1;
       }
     }
     err = posix_spawn_file_actions_adddup2(
@@ -838,7 +920,7 @@ static int uv__spawn_resolve_and_spawn(const uv_process_options_t* options,
   int seen_eacces;
 
   path = NULL;
-  err = -1;
+  err = ENOENT;
   seen_eacces = 0;
 
   /* Short circuit for erroneous case */
@@ -1203,9 +1285,9 @@ int uv_spawn(uv_loop_t* loop,
    * with waitpid. */
   if (exec_errorno == 0) {
 #ifndef UV_USE_SIGCHLD
-    struct kevent event;
-    EV_SET(&event, pid, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT, 0, 0);
-    if (kevent(loop->backend_fd, &event, 1, NULL, 0, NULL)) {
+    UV__KEVENT_S event;
+    UV__SET_EVENT(&event, pid, EVFILT_PROC, EV_ADD | EV_ONESHOT, NOTE_EXIT);
+    if (UV__KEVENT(loop->backend_fd, &event, 1, NULL, 0, 0, NULL)) {
       if (errno != ESRCH)
         abort();
       /* Process already exited. Call waitpid on the next loop iteration. */

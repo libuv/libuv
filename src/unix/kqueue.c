@@ -48,6 +48,14 @@
 #define EV_OOBAND  EV_FLAG1
 #endif
 
+/* EVFILT_VNODE watchers use EV_CLEAR so the kernel resets the accumulated
+ * fflags once they're retrieved but keeps the knote attached. Changes made
+ * while the callback runs are then reported on the next loop iteration,
+ * instead of being lost between the event and a one-shot re-arm.
+ */
+#define UV__VNODE_FFLAGS (NOTE_ATTRIB | NOTE_WRITE  | NOTE_RENAME             \
+                          | NOTE_DELETE | NOTE_EXTEND | NOTE_REVOKE)
+
 
 int uv__kqueue_init(uv_loop_t* loop) {
   int fd;
@@ -103,7 +111,7 @@ int uv__io_fork(uv_loop_t* loop) {
 
 
 int uv__io_check_fd(uv_loop_t* loop, int fd) {
-  struct kevent ev[2];
+  UV__KEVENT_S ev[2];
   struct stat sb;
 #ifdef __APPLE__
   char path[MAXPATHLEN];
@@ -138,21 +146,21 @@ int uv__io_check_fd(uv_loop_t* loop, int fd) {
   }
 #endif
 
-  EV_SET(ev, fd, EVFILT_READ, EV_ADD, 0, 0, 0);
-  EV_SET(ev + 1, fd, EVFILT_READ, EV_DELETE, 0, 0, 0);
-  if (kevent(loop->backend_fd, ev, 2, NULL, 0, NULL))
+  UV__SET_EVENT(ev, fd, EVFILT_READ, EV_ADD, 0);
+  UV__SET_EVENT(ev + 1, fd, EVFILT_READ, EV_DELETE, 0);
+  if (UV__KEVENT(loop->backend_fd, ev, 2, NULL, 0, 0, NULL))
     return UV__ERR(errno);
 
   return 0;
 }
 
 
-static void uv__kqueue_delete(int kqfd, const struct kevent *ev) {
-  struct kevent change;
+static void uv__kqueue_delete(int kqfd, const UV__KEVENT_S *ev) {
+  UV__KEVENT_S change;
 
-  EV_SET(&change, ev->ident, ev->filter, EV_DELETE, 0, 0, 0);
+  UV__SET_EVENT(&change, ev->ident, ev->filter, EV_DELETE, 0);
 
-  if (0 == kevent(kqfd, &change, 1, NULL, 0, NULL))
+  if (0 == UV__KEVENT(kqfd, &change, 1, NULL, 0, 0, NULL))
     return;
 
   if (errno == EBADF || errno == ENOENT)
@@ -164,8 +172,8 @@ static void uv__kqueue_delete(int kqfd, const struct kevent *ev) {
 
 void uv__io_poll(uv_loop_t* loop, int timeout) {
   uv__loop_internal_fields_t* lfields;
-  struct kevent events[1024];
-  struct kevent* ev;
+  UV__KEVENT_S events[1024];
+  UV__KEVENT_S* ev;
   struct timespec spec;
   unsigned int nevents;
   unsigned int revents;
@@ -211,25 +219,24 @@ void uv__io_poll(uv_loop_t* loop, int timeout) {
 
       if (UV__FS_EVENT == uv__io_cb_get(w)) {
         filter = EVFILT_VNODE;
-        fflags = NOTE_ATTRIB | NOTE_WRITE  | NOTE_RENAME
-               | NOTE_DELETE | NOTE_EXTEND | NOTE_REVOKE;
-        op = EV_ADD | EV_ONESHOT; /* Stop the event from firing repeatedly. */
+        fflags = UV__VNODE_FFLAGS;
+        op = EV_ADD | EV_CLEAR;
       }
 
-      EV_SET(events + nevents, w->fd, filter, op, fflags, 0, 0);
+      UV__SET_EVENT(events + nevents, w->fd, filter, op, fflags);
 
       if (++nevents == ARRAY_SIZE(events)) {
-        if (kevent(loop->backend_fd, events, nevents, NULL, 0, NULL))
+        if (UV__KEVENT(loop->backend_fd, events, nevents, NULL, 0, 0, NULL))
           abort();
         nevents = 0;
       }
     }
 
     if ((w->events & POLLOUT) == 0 && (w->pevents & POLLOUT) != 0) {
-      EV_SET(events + nevents, w->fd, EVFILT_WRITE, EV_ADD, 0, 0, 0);
+      UV__SET_EVENT(events + nevents, w->fd, EVFILT_WRITE, EV_ADD, 0);
 
       if (++nevents == ARRAY_SIZE(events)) {
-        if (kevent(loop->backend_fd, events, nevents, NULL, 0, NULL))
+        if (UV__KEVENT(loop->backend_fd, events, nevents, NULL, 0, 0, NULL))
           abort();
         nevents = 0;
       }
@@ -242,13 +249,13 @@ void uv__io_poll(uv_loop_t* loop, int timeout) {
        * FreeBSD does not.
        * Refs: https://github.com/libuv/libuv/issues/3947
        */
-      EV_SET(events + nevents, w->fd, EVFILT_EXCEPT, EV_ADD, NOTE_OOB, 0, 0);
+      UV__SET_EVENT(events + nevents, w->fd, EVFILT_EXCEPT, EV_ADD, NOTE_OOB);
 #else
-      EV_SET(events + nevents, w->fd, EV_OOBAND, EV_ADD, 0, 0, 0);
+      UV__SET_EVENT(events + nevents, w->fd, EV_OOBAND, EV_ADD, 0);
 #endif
 
       if (++nevents == ARRAY_SIZE(events)) {
-        if (kevent(loop->backend_fd, events, nevents, NULL, 0, NULL))
+        if (UV__KEVENT(loop->backend_fd, events, nevents, NULL, 0, 0, NULL))
           abort();
         nevents = 0;
       }
@@ -283,12 +290,13 @@ void uv__io_poll(uv_loop_t* loop, int timeout) {
     }
 
     uv__io_poll_prepare(loop, pset, timeout);
-    nfds = kevent(loop->backend_fd,
-                  events,
-                  nevents,
-                  events,
-                  ARRAY_SIZE(events),
-                  timeout == -1 ? NULL : &spec);
+    nfds = UV__KEVENT(loop->backend_fd,
+                      events,
+                      nevents,
+                      events,
+                      ARRAY_SIZE(events),
+                      timeout == 0 ? UV__KEVENT_FLAG_IMMEDIATE : 0,
+                      timeout == -1 ? NULL : &spec);
     uv__io_poll_check(loop, pset);
 
     if (nfds == -1)
@@ -474,14 +482,14 @@ update_timeout:
 
 
 void uv__platform_invalidate_fd(uv_loop_t* loop, int fd) {
-  struct kevent* events;
+  UV__KEVENT_S* events;
   uintptr_t i;
   uintptr_t nfds;
 
   assert(loop->watchers != NULL);
   assert(fd >= 0);
 
-  events = (struct kevent*) loop->watchers[loop->nwatchers];
+  events = (UV__KEVENT_S*) loop->watchers[loop->nwatchers];
   nfds = (uintptr_t) loop->watchers[loop->nwatchers + 1];
   if (events == NULL)
     return;
@@ -493,9 +501,20 @@ void uv__platform_invalidate_fd(uv_loop_t* loop, int fd) {
 }
 
 
+static int uv__fs_event_arm(uv_loop_t* loop, uv__io_t* w) {
+  UV__KEVENT_S ev;
+
+  UV__SET_EVENT(&ev, w->fd, EVFILT_VNODE, EV_ADD | EV_CLEAR, UV__VNODE_FFLAGS);
+
+  if (UV__KEVENT(loop->backend_fd, &ev, 1, NULL, 0, 0, NULL))
+    return UV__ERR(errno);
+
+  return 0;
+}
+
+
 void uv__fs_event(uv_loop_t* loop, uv__io_t* w, unsigned int fflags) {
   uv_fs_event_t* handle;
-  struct kevent ev;
   int events;
   const char* path;
 #if defined(F_GETPATH)
@@ -540,18 +559,6 @@ void uv__fs_event(uv_loop_t* loop, uv__io_t* w, unsigned int fflags) {
   }
 #endif
   handle->cb(handle, path, events, 0);
-
-  if (handle->event_watcher.fd == -1)
-    return;
-
-  /* Watcher operates in one-shot mode, re-arm it. */
-  fflags = NOTE_ATTRIB | NOTE_WRITE  | NOTE_RENAME
-         | NOTE_DELETE | NOTE_EXTEND | NOTE_REVOKE;
-
-  EV_SET(&ev, w->fd, EVFILT_VNODE, EV_ADD | EV_ONESHOT, fflags, 0, 0);
-
-  if (kevent(loop->backend_fd, &ev, 1, NULL, 0, NULL))
-    abort();
 }
 
 
@@ -623,9 +630,24 @@ fallback:
                         fd,
                         POLLIN);
 
-  if (!r)
-    uv__handle_start(handle);
+  if (r == 0) {
+    /* Unlike EVFILT_READ, EVFILT_VNODE only reports changes made after the
+     * knote is attached, so arm it now instead of waiting for uv__io_poll()
+     * to do it; otherwise a change made before the next loop iteration is lost.
+     */
+    r = uv__fs_event_arm(handle->loop, &handle->event_watcher);
+    if (r == 0) {
+      handle->event_watcher.events = handle->event_watcher.pevents;
+      uv__handle_start(handle);
+      return 0;
+    }
+    uv__io_close(handle->loop, &handle->event_watcher);
+    uv__io_init(&handle->event_watcher, UV__NO_IO_CB, -1);
+  }
 
+  uv__close(fd);
+  uv__free(handle->path);
+  handle->path = NULL;
   return r;
 }
 

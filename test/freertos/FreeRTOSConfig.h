@@ -58,6 +58,8 @@ void vAssertCalled(const char *file, int line);
 #define INCLUDE_vTaskDelete                     1
 #define INCLUDE_vTaskSuspend                    1
 #define INCLUDE_xTaskGetSchedulerState          1
+/* For FreeRTOS-Plus-TCP */
+#define INCLUDE_xTaskGetCurrentTaskHandle       1
 
 #ifndef configNUM_THREAD_LOCAL_STORAGE_POINTERS
 #define configNUM_THREAD_LOCAL_STORAGE_POINTERS 1

@@ -276,8 +276,8 @@ int uv__stream_try_select(uv_stream_t* stream, int* fd) {
    * select(2) in separate thread for those fds
    */
 
-  struct kevent filter[1];
-  struct kevent events[1];
+  UV__KEVENT_S filter[1];
+  UV__KEVENT_S events[1];
   struct timespec timeout;
   uv__stream_select_t* s;
   int fds[2];
@@ -295,14 +295,14 @@ int uv__stream_try_select(uv_stream_t* stream, int* fd) {
     return UV__ERR(errno);
   }
 
-  EV_SET(&filter[0], *fd, EVFILT_READ, EV_ADD | EV_ENABLE, 0, 0, 0);
+  UV__SET_EVENT(&filter[0], *fd, EVFILT_READ, EV_ADD | EV_ENABLE, 0);
 
   /* Use small timeout, because we only want to capture EINVALs */
   timeout.tv_sec = 0;
   timeout.tv_nsec = 1;
 
   do
-    ret = kevent(kq, filter, 1, events, 1, &timeout);
+    ret = UV__KEVENT(kq, filter, 1, events, 1, 0, &timeout);
   while (ret == -1 && errno == EINTR);
 
   uv__close(kq);
@@ -936,7 +936,6 @@ static void uv__write_callbacks(uv_stream_t* stream) {
 static void uv__stream_eof(uv_stream_t* stream, const uv_buf_t* buf) {
   uv_read_cb read_cb;
 
-  stream->flags |= UV_HANDLE_READ_EOF;
   uv__io_stop(stream->loop, &stream->io_watcher, POLLIN);
   uv__handle_stop(stream);
   uv__stream_osx_interrupt_select(stream);
@@ -1218,9 +1217,9 @@ void uv__stream_io(uv_loop_t* loop, uv__io_t* w, unsigned int events) {
   if (uv__stream_fd(stream) == -1)
     return;  /* read_cb closed stream. */
 
-  /* Short-circuit iff POLLHUP is set, the user is still interested in read
-   * events and uv__read() didn't see EOF. If the EOF flag is set, uv__read()
-   * called read_cb with err=UV_EOF and we don't have to do anything.
+  /* Short-circuit iff POLLHUP is set and the user is still interested in read
+   * events. If uv__read() saw EOF, it called read_cb with err=UV_EOF and
+   * cleared read_cb, so we don't have to do anything.
    *
    * POLLIN should not be set because, at least on Linux and possibly other
    * operating systems, devices like PTYs sometimes produce partial reads even
@@ -1228,8 +1227,7 @@ void uv__stream_io(uv_loop_t* loop, uv__io_t* w, unsigned int events) {
    */
   if ((events & (POLLHUP | UV__POLLRDHUP)) &&
       !(events & POLLIN) &&
-      (stream->read_cb != NULL) &&
-      !(stream->flags & UV_HANDLE_READ_EOF)) {
+      (stream->read_cb != NULL)) {
     /* When a PTY reports POLLHUP without POLLIN, there might be still data
      * buffered. Do one more read instead of signalling EOF immediately.
      */
@@ -1507,8 +1505,6 @@ int uv__read_start(uv_stream_t* stream,
                    uv_read_cb read_cb) {
   assert(stream->type == UV_TCP || stream->type == UV_NAMED_PIPE ||
       stream->type == UV_TTY);
-
-  stream->flags &= ~UV_HANDLE_READ_EOF;
 
   /* TODO: try to do the read inline? */
   assert(uv__stream_fd(stream) >= 0);

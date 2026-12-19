@@ -46,6 +46,14 @@ jobs:
           ls -l build
           
           ls -l build\\RelWithDebInfo
+      - name: Enable NTFS last access updates
+        if: ${{ matrix.config.arch != 'arm64' }}
+        run: fsutil behavior set disablelastaccess 0
+      - name: Label the work drive
+        if: ${{ matrix.config.arch != 'arm64' }}
+        # fs_event_watch_smb_loopback skips unless the volume label is longer
+        # than 3 characters; don't leave that to the runner image.
+        run: Set-Volume -DriveLetter (Get-Location).Drive.Name -NewFileSystemLabel libuv-ci
       - name: platform_output_a
         if: ${{ matrix.config.arch != 'arm64' }}
         shell: cmd
@@ -129,6 +137,12 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: mingw-${{ matrix.config.arch }}
+      - name: Enable NTFS last access updates
+        run: fsutil behavior set disablelastaccess 0
+      - name: Label the work drive
+        # fs_event_watch_smb_loopback skips unless the volume label is longer
+        # than 3 characters; don't leave that to the runner image.
+        run: Set-Volume -DriveLetter (Get-Location).Drive.Name -NewFileSystemLabel libuv-ci
       - name: Test
         shell: cmd
         run: |
