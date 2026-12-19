@@ -408,7 +408,6 @@ int uv__stream_open(uv_stream_t* stream, int fd, int flags) {
     return UV_EBUSY;
 
   assert(fd >= 0);
-  stream->flags |= flags;
 
   if (stream->type == UV_TCP) {
     if ((stream->flags & UV_HANDLE_TCP_NODELAY) && uv__tcp_nodelay(fd, 1))
@@ -430,6 +429,11 @@ int uv__stream_open(uv_stream_t* stream, int fd, int flags) {
   }
 #endif
 
+  /* Only mark the stream with |flags| once nothing can fail anymore, so a
+   * failed open does not leave e.g. UV_HANDLE_READABLE set on a stream
+   * without an fd.
+   */
+  stream->flags |= flags;
   stream->io_watcher.fd = fd;
 
   return 0;

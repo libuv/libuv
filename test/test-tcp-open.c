@@ -372,6 +372,56 @@ TEST_IMPL(tcp_open_connected) {
 }
 
 
+TEST_IMPL(tcp_open_error_no_flags) {
+#ifdef _WIN32
+  RETURN_SKIP("This test is disabled on Windows.");
+#else
+  uv_tcp_t client;
+  uv_os_sock_t sock;
+  int r;
+
+  startup();
+
+  /* A UDP socket makes applying TCP_NODELAY in uv__stream_open() fail. */
+  sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_IP);
+  ASSERT_GE(sock, 0);
+
+  r = uv_tcp_init(uv_default_loop(), &client);
+  ASSERT_OK(r);
+
+  /* No fd yet, so this only records the flag on the handle; it is applied
+   * to the fd inside uv_tcp_open().
+   */
+  r = uv_tcp_nodelay(&client, 1);
+  ASSERT_OK(r);
+  ASSERT_EQ(0, uv_is_readable((uv_stream_t*) &client));
+  ASSERT_EQ(0, uv_is_writable((uv_stream_t*) &client));
+
+  r = uv_tcp_open(&client, sock);
+  ASSERT_LT(r, 0);
+  close_socket(sock);
+
+  /* A failed open must not mark the stream readable/writable: the handle
+   * has no fd and must stay usable for a later, valid open.
+   */
+  ASSERT_EQ(0, uv_is_readable((uv_stream_t*) &client));
+  ASSERT_EQ(0, uv_is_writable((uv_stream_t*) &client));
+
+  sock = create_tcp_socket();
+  r = uv_tcp_open(&client, sock);
+  ASSERT_OK(r);
+  ASSERT_EQ(1, uv_is_readable((uv_stream_t*) &client));
+  ASSERT_EQ(1, uv_is_writable((uv_stream_t*) &client));
+
+  uv_close((uv_handle_t*) &client, NULL);
+  uv_run(uv_default_loop(), UV_RUN_DEFAULT);
+
+  MAKE_VALGRIND_HAPPY(uv_default_loop());
+  return 0;
+#endif
+}
+
+
 TEST_IMPL(tcp_write_ready) {
   struct sockaddr_in addr;
   uv_os_sock_t sock;
