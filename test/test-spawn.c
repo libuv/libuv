@@ -232,6 +232,55 @@ TEST_IMPL(spawn_fails_check_for_waitpid_cleanup) {
 }
 
 
+/* Failing to open a later stdio stream must close each previously created pipe
+ * descriptor exactly once. uv_spawn() aborts if it finds that a descriptor was
+ * already closed. */
+TEST_IMPL(spawn_fails_open_stream) {
+  uv_loop_t* loop;
+  uv_pipe_t pipe;
+  uv_pipe_t busy_pipe;
+  uv_stdio_container_t stdio[2];
+  int busy_fds[2];
+
+  loop = uv_default_loop();
+  ASSERT_OK(uv_pipe(busy_fds, 0, 0));
+  ASSERT_OK(uv_pipe_init(loop, &busy_pipe, 0));
+  ASSERT_OK(uv_pipe_open(&busy_pipe, busy_fds[0]));
+
+  init_process_options("", fail_cb);
+  options.file = options.args[0] =
+      "/nonexistent/program-that-had-better-not-exist";
+  stdio[0].flags = UV_CREATE_PIPE | UV_WRITABLE_PIPE;
+  stdio[0].data.stream = (uv_stream_t*) &pipe;
+  stdio[1].flags = UV_CREATE_PIPE | UV_WRITABLE_PIPE;
+  stdio[1].data.stream = (uv_stream_t*) &busy_pipe;
+  options.stdio = stdio;
+  options.stdio_count = 2;
+
+  ASSERT_OK(uv_pipe_init(loop, &pipe, 0));
+  ASSERT_EQ(UV_EBUSY, uv_spawn(loop, &process, &options));
+  uv_close((uv_handle_t*) &process, NULL);
+  uv_close((uv_handle_t*) &pipe, NULL);
+  ASSERT_OK(uv_run(loop, UV_RUN_DEFAULT));
+
+  /* uv__stream_close() does not close fds <= STDERR_FILENO, so check that
+   * uv_spawn() does not leak the pipe when it is assigned such an fd. */
+  ASSERT_OK(close(STDIN_FILENO));
+  ASSERT_OK(uv_pipe_init(loop, &pipe, 0));
+  ASSERT_EQ(UV_EBUSY, uv_spawn(loop, &process, &options));
+  ASSERT_EQ(-1, fcntl(STDIN_FILENO, F_GETFD));
+  ASSERT_EQ(EBADF, errno);
+  uv_close((uv_handle_t*) &process, NULL);
+  uv_close((uv_handle_t*) &pipe, NULL);
+  uv_close((uv_handle_t*) &busy_pipe, NULL);
+  ASSERT_OK(uv_run(loop, UV_RUN_DEFAULT));
+  ASSERT_OK(close(busy_fds[1]));
+
+  MAKE_VALGRIND_HAPPY(loop);
+  return 0;
+}
+
+
 static void count_handle_cb(uv_handle_t* handle, void* arg) {
   (*(int*) arg)++;
 }

@@ -308,7 +308,13 @@ static int uv__process_open_stream(uv_stdio_container_t* container,
   if (container->flags & UV_READABLE_PIPE)
     flags |= UV_HANDLE_WRITABLE;
 
-  return uv__stream_open(container->data.stream, pipefds[0], flags);
+  err = uv__stream_open(container->data.stream, pipefds[0], flags);
+  /* Ownership of pipefds[0] transferred to the stream, except stdio fds
+   * which uv__stream_close() does not close on rollback. */
+  if (err == 0 && pipefds[0] > STDERR_FILENO)
+    pipefds[0] = -1;
+
+  return err;
 }
 
 
@@ -1328,10 +1334,14 @@ error:
       if (i < options->stdio_count)
         if (options->stdio[i].flags & (UV_INHERIT_FD | UV_INHERIT_STREAM))
           continue;
+      /* We own these fds, so failure to close one means it was already closed,
+       * and the fd number could by now belong to another thread. */
       if (pipes[i][0] != -1)
-        uv__close_nocheckstdio(pipes[i][0]);
+        if (uv__close_nocheckstdio(pipes[i][0]))
+          abort();
       if (pipes[i][1] != -1)
-        uv__close_nocheckstdio(pipes[i][1]);
+        if (uv__close_nocheckstdio(pipes[i][1]))
+          abort();
     }
 
     if (pipes != pipes_storage)
