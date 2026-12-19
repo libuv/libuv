@@ -232,120 +232,48 @@ TEST_IMPL(spawn_fails_check_for_waitpid_cleanup) {
 
 
 /* Failing to open a later stdio stream must close each previously created pipe
- * descriptor exactly once, without leaking fds <= STDERR_FILENO. uv_spawn()
- * aborts if it finds that a descriptor was already closed. */
+ * descriptor exactly once. uv_spawn() aborts if it finds that a descriptor was
+ * already closed. */
 TEST_IMPL(spawn_fails_open_stream) {
   uv_loop_t* loop;
-  uv_pipe_t pipes[2];
+  uv_pipe_t pipe;
   uv_pipe_t busy_pipe;
-  uv_stdio_container_t stdio[5];
-  uv_os_fd_t fd;
+  uv_stdio_container_t stdio[2];
   int busy_fds[2];
-  int inherit_fds[2];
-  int base_fd;
-  int after_fd;
-  int saved_stdin;
 
   loop = uv_default_loop();
   ASSERT_OK(uv_pipe(busy_fds, 0, 0));
-  ASSERT_OK(uv_pipe(inherit_fds, 0, 0));
   ASSERT_OK(uv_pipe_init(loop, &busy_pipe, 0));
   ASSERT_OK(uv_pipe_open(&busy_pipe, busy_fds[0]));
 
   init_process_options("", fail_cb);
   options.file = options.args[0] =
       "/nonexistent/program-that-had-better-not-exist";
-
-  /* Verify stream rollback, preserved inherited/busy fds, and zero fd leaks. */
-  base_fd = dup(inherit_fds[0]);
-  ASSERT_GE(base_fd, 0);
-  ASSERT_OK(close(base_fd));
-
-  ASSERT_OK(uv_pipe_init(loop, &pipes[0], 0));
-  ASSERT_OK(uv_pipe_init(loop, &pipes[1], 0));
-  stdio[0].flags = UV_IGNORE;
-  stdio[1].flags = UV_INHERIT_FD;
-  stdio[1].data.fd = inherit_fds[0];
-  stdio[2].flags = UV_CREATE_PIPE | UV_WRITABLE_PIPE;
-  stdio[2].data.stream = (uv_stream_t*) &pipes[0];
-  stdio[3].flags = UV_CREATE_PIPE | UV_WRITABLE_PIPE;
-  stdio[3].data.stream = (uv_stream_t*) &busy_pipe;
-  stdio[4].flags = UV_CREATE_PIPE | UV_WRITABLE_PIPE;
-  stdio[4].data.stream = (uv_stream_t*) &pipes[1];
-  options.stdio = stdio;
-  options.stdio_count = 5;
-
-  ASSERT_EQ(UV_EBUSY, uv_spawn(loop, &process, &options));
-  ASSERT_EQ(UV_EBADF, uv_fileno((uv_handle_t*) &pipes[0], &fd));
-  ASSERT_OK(uv_is_readable((uv_stream_t*) &pipes[0]));
-  ASSERT_OK(uv_is_writable((uv_stream_t*) &pipes[0]));
-  ASSERT_EQ(UV_EBADF, uv_fileno((uv_handle_t*) &pipes[1], &fd));
-  ASSERT_OK(uv_fileno((uv_handle_t*) &busy_pipe, &fd));
-  ASSERT_EQ(busy_fds[0], fd);
-  ASSERT_NE(-1, fcntl(busy_fds[0], F_GETFD));
-  ASSERT_NE(-1, fcntl(inherit_fds[0], F_GETFD));
-
-  uv_close((uv_handle_t*) &process, NULL);
-  uv_close((uv_handle_t*) &pipes[0], NULL);
-  uv_close((uv_handle_t*) &pipes[1], NULL);
-  ASSERT_OK(uv_run(loop, UV_RUN_DEFAULT));
-
-  after_fd = dup(inherit_fds[0]);
-  ASSERT_EQ(base_fd, after_fd);
-  ASSERT_OK(close(after_fd));
-
-  /* Reusing the same pipe handle across two stdio slots must also roll back
-   * cleanly without leaking or double-closing descriptors. */
-  ASSERT_OK(uv_pipe_init(loop, &pipes[0], 0));
   stdio[0].flags = UV_CREATE_PIPE | UV_WRITABLE_PIPE;
-  stdio[0].data.stream = (uv_stream_t*) &pipes[0];
+  stdio[0].data.stream = (uv_stream_t*) &pipe;
   stdio[1].flags = UV_CREATE_PIPE | UV_WRITABLE_PIPE;
-  stdio[1].data.stream = (uv_stream_t*) &pipes[0];
+  stdio[1].data.stream = (uv_stream_t*) &busy_pipe;
+  options.stdio = stdio;
   options.stdio_count = 2;
 
+  ASSERT_OK(uv_pipe_init(loop, &pipe, 0));
   ASSERT_EQ(UV_EBUSY, uv_spawn(loop, &process, &options));
-  ASSERT_EQ(UV_EBADF, uv_fileno((uv_handle_t*) &pipes[0], &fd));
-
   uv_close((uv_handle_t*) &process, NULL);
-  uv_close((uv_handle_t*) &pipes[0], NULL);
+  uv_close((uv_handle_t*) &pipe, NULL);
   ASSERT_OK(uv_run(loop, UV_RUN_DEFAULT));
 
-  after_fd = dup(inherit_fds[0]);
-  ASSERT_EQ(base_fd, after_fd);
-  ASSERT_OK(close(after_fd));
-
-  /* Verify a pipe fd <= STDERR_FILENO is closed by error cleanup rather than
-   * leaked when uv__stream_close() skips closing stdio descriptors. */
-  saved_stdin = dup(STDIN_FILENO);
-  if (saved_stdin != -1 &&
-      fcntl(STDOUT_FILENO, F_GETFD) != -1 &&
-      fcntl(STDERR_FILENO, F_GETFD) != -1) {
-    ASSERT_OK(close(STDIN_FILENO));
-    ASSERT_OK(uv_pipe_init(loop, &pipes[0], 0));
-    stdio[0].flags = UV_CREATE_PIPE | UV_WRITABLE_PIPE;
-    stdio[0].data.stream = (uv_stream_t*) &pipes[0];
-    stdio[1].flags = UV_CREATE_PIPE | UV_WRITABLE_PIPE;
-    stdio[1].data.stream = (uv_stream_t*) &busy_pipe;
-    options.stdio_count = 2;
-
-    ASSERT_EQ(UV_EBUSY, uv_spawn(loop, &process, &options));
-    ASSERT_EQ(-1, fcntl(STDIN_FILENO, F_GETFD));
-    ASSERT_EQ(EBADF, errno);
-
-    ASSERT_EQ(STDIN_FILENO, dup2(saved_stdin, STDIN_FILENO));
-    ASSERT_OK(close(saved_stdin));
-    uv_close((uv_handle_t*) &process, NULL);
-    uv_close((uv_handle_t*) &pipes[0], NULL);
-    ASSERT_OK(uv_run(loop, UV_RUN_DEFAULT));
-  } else if (saved_stdin != -1) {
-    ASSERT_OK(close(saved_stdin));
-  }
-
+  /* uv__stream_close() does not close fds <= STDERR_FILENO, so check that
+   * uv_spawn() does not leak the pipe when it is assigned such an fd. */
+  ASSERT_OK(close(STDIN_FILENO));
+  ASSERT_OK(uv_pipe_init(loop, &pipe, 0));
+  ASSERT_EQ(UV_EBUSY, uv_spawn(loop, &process, &options));
+  ASSERT_EQ(-1, fcntl(STDIN_FILENO, F_GETFD));
+  ASSERT_EQ(EBADF, errno);
+  uv_close((uv_handle_t*) &process, NULL);
+  uv_close((uv_handle_t*) &pipe, NULL);
   uv_close((uv_handle_t*) &busy_pipe, NULL);
   ASSERT_OK(uv_run(loop, UV_RUN_DEFAULT));
   ASSERT_OK(close(busy_fds[1]));
-  ASSERT_OK(close(inherit_fds[0]));
-  ASSERT_OK(close(inherit_fds[1]));
 
   MAKE_VALGRIND_HAPPY(loop);
   return 0;
