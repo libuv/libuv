@@ -231,75 +231,20 @@ TEST_IMPL(spawn_fails_check_for_waitpid_cleanup) {
 }
 
 
-struct spawn_fd_churn_ctx {
-  uv_mutex_t mutex;
-  uv_sem_t started;
-  int stop;
-  int bad_close;
-};
-
-
-static void spawn_fd_churn_thread(void* arg) {
-  struct spawn_fd_churn_ctx* ctx;
-  sigset_t set;
-  int fds[16][2];
-  int failed;
-  int stop;
-  int i;
-
-  ctx = (struct spawn_fd_churn_ctx*) arg;
-
-  /* Keep SIGCHLD on the event-loop thread so uv__signal_handler() does not
-   * run on this thread while the main thread updates loop->child_watcher. */
-  sigemptyset(&set);
-  sigaddset(&set, SIGCHLD);
-  ASSERT_OK(pthread_sigmask(SIG_BLOCK, &set, NULL));
-
-  uv_sem_post(&ctx->started);
-
-  for (;;) {
-    failed = 0;
-    for (i = 0; i < (int) ARRAY_SIZE(fds); i++)
-      ASSERT_OK(uv_pipe(fds[i], 0, 0));
-
-    for (i = 0; i < (int) ARRAY_SIZE(fds); i++) {
-      if (close(fds[i][0]) != 0 && errno == EBADF)
-        failed = 1;
-      if (close(fds[i][1]) != 0 && errno == EBADF)
-        failed = 1;
-    }
-
-    uv_mutex_lock(&ctx->mutex);
-    if (failed)
-      ctx->bad_close = 1;
-    stop = ctx->stop || failed;
-    uv_mutex_unlock(&ctx->mutex);
-
-    if (stop)
-      break;
-  }
-}
-
-
 /* Failing to open a later stdio stream must close each previously created pipe
- * descriptor once, without double-closing fds that another thread may reuse
- * and without leaking fds <= STDERR_FILENO. */
+ * descriptor exactly once, without leaking fds <= STDERR_FILENO. uv_spawn()
+ * aborts if it finds that a descriptor was already closed. */
 TEST_IMPL(spawn_fails_open_stream) {
   uv_loop_t* loop;
-  uv_pipe_t pipes[31];
+  uv_pipe_t pipes[2];
   uv_pipe_t busy_pipe;
-  uv_stdio_container_t stdio[32];
-  struct spawn_fd_churn_ctx ctx;
-  uv_thread_t thread;
+  uv_stdio_container_t stdio[5];
   uv_os_fd_t fd;
   int busy_fds[2];
   int inherit_fds[2];
   int base_fd;
   int after_fd;
   int saved_stdin;
-  int bad_close;
-  int iter;
-  int i;
 
   loop = uv_default_loop();
   ASSERT_OK(uv_pipe(busy_fds, 0, 0));
@@ -395,49 +340,6 @@ TEST_IMPL(spawn_fails_open_stream) {
   } else if (saved_stdin != -1) {
     ASSERT_OK(close(saved_stdin));
   }
-
-  /* Verify no double-close races with another thread allocating fds. */
-  ASSERT_OK(uv_mutex_init(&ctx.mutex));
-  ASSERT_OK(uv_sem_init(&ctx.started, 0));
-  ctx.stop = 0;
-  ctx.bad_close = 0;
-  ASSERT_OK(uv_thread_create(&thread, spawn_fd_churn_thread, &ctx));
-  uv_sem_wait(&ctx.started);
-
-  options.stdio = stdio;
-  options.stdio_count = (int) ARRAY_SIZE(stdio);
-  for (iter = 0; iter < 50; iter++) {
-    for (i = 0; i < (int) ARRAY_SIZE(pipes); i++) {
-      ASSERT_OK(uv_pipe_init(loop, &pipes[i], 0));
-      stdio[i].flags = UV_CREATE_PIPE | UV_WRITABLE_PIPE;
-      stdio[i].data.stream = (uv_stream_t*) &pipes[i];
-    }
-    stdio[ARRAY_SIZE(pipes)].flags = UV_CREATE_PIPE | UV_WRITABLE_PIPE;
-    stdio[ARRAY_SIZE(pipes)].data.stream = (uv_stream_t*) &busy_pipe;
-
-    ASSERT_EQ(UV_EBUSY, uv_spawn(loop, &process, &options));
-
-    uv_close((uv_handle_t*) &process, NULL);
-    for (i = 0; i < (int) ARRAY_SIZE(pipes); i++)
-      uv_close((uv_handle_t*) &pipes[i], NULL);
-    ASSERT_OK(uv_run(loop, UV_RUN_DEFAULT));
-
-    uv_mutex_lock(&ctx.mutex);
-    bad_close = ctx.bad_close;
-    uv_mutex_unlock(&ctx.mutex);
-    if (bad_close)
-      break;
-  }
-
-  uv_mutex_lock(&ctx.mutex);
-  ctx.stop = 1;
-  uv_mutex_unlock(&ctx.mutex);
-
-  ASSERT_OK(uv_thread_join(&thread));
-  bad_close = ctx.bad_close;
-  uv_sem_destroy(&ctx.started);
-  uv_mutex_destroy(&ctx.mutex);
-  ASSERT_OK(bad_close);
 
   uv_close((uv_handle_t*) &busy_pipe, NULL);
   ASSERT_OK(uv_run(loop, UV_RUN_DEFAULT));

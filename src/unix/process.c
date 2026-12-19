@@ -1252,10 +1252,14 @@ error:
       if (i < options->stdio_count)
         if (options->stdio[i].flags & (UV_INHERIT_FD | UV_INHERIT_STREAM))
           continue;
+      /* We own these fds, so failure to close one means it was already closed,
+       * and the fd number could by now belong to another thread. */
       if (pipes[i][0] != -1)
-        uv__close_nocheckstdio(pipes[i][0]);
+        if (uv__close_nocheckstdio(pipes[i][0]))
+          abort();
       if (pipes[i][1] != -1)
-        uv__close_nocheckstdio(pipes[i][1]);
+        if (uv__close_nocheckstdio(pipes[i][1]))
+          abort();
     }
 
     if (pipes != pipes_storage)
