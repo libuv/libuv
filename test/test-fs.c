@@ -3039,6 +3039,13 @@ TEST_FS_IMPL(fs_utime) {
   uv_fs_req_cleanup(&req);
   check_utime(path, atime, UV_FS_UTIME_NOW, /* test_lutime */ 0);
 
+  /* Distinct times, to check that they are not swapped. */
+  mtime = atime + 1000;
+  ASSERT_OK(uv_fs_utime(NULL, &req, path, atime, mtime, NULL));
+  ASSERT_OK(req.result);
+  uv_fs_req_cleanup(&req);
+  check_utime(path, atime, mtime, /* test_lutime */ 0);
+
   atime = mtime = 1291404900.25; /* 2010-12-03 20:35:00.25 - mees <3 */
   checkme.path = path;
   checkme.atime = atime;

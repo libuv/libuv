@@ -119,21 +119,23 @@ static int uv__prepare_setattrlist_args(uv_fs_t* req,
     ++*size;
   }
 
-  if (!isnan(req->atime)) {
-    attr_list->commonattr |= ATTR_CMN_ACCTIME;
-    if (uv__isinf(req->atime))
-      (*times)[*size] = now;
-    else
-      (*times)[*size] = uv__fs_to_timespec(req->atime);
-    ++*size;
-  }
-
+  /* setattrlist reads the buffer in attribute bit order: CRTIME, MODTIME,
+   * ACCTIME. */
   if (!isnan(req->mtime)) {
     attr_list->commonattr |= ATTR_CMN_MODTIME;
     if (uv__isinf(req->mtime))
       (*times)[*size] = now;
     else
       (*times)[*size] = uv__fs_to_timespec(req->mtime);
+    ++*size;
+  }
+
+  if (!isnan(req->atime)) {
+    attr_list->commonattr |= ATTR_CMN_ACCTIME;
+    if (uv__isinf(req->atime))
+      (*times)[*size] = now;
+    else
+      (*times)[*size] = uv__fs_to_timespec(req->atime);
     ++*size;
   }
 
