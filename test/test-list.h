@@ -476,6 +476,7 @@ TEST_DECLARE   (fs_event_watch_file_current_dir)
 #ifdef _WIN32
 TEST_DECLARE   (fs_event_watch_file_root_dir)
 TEST_DECLARE   (fs_event_watch_file_exclusively_locked)
+TEST_DECLARE   (fs_event_watch_smb_loopback)
 #endif
 TEST_DECLARE   (fs_event_watch_invalid_path)
 TEST_DECLARE   (fs_event_no_callback_after_close)
@@ -1279,6 +1280,7 @@ TASK_LIST_START
 #ifdef _WIN32
   TEST_ENTRY  (fs_event_watch_file_root_dir)
   TEST_ENTRY  (fs_event_watch_file_exclusively_locked)
+  TEST_ENTRY  (fs_event_watch_smb_loopback)
 #endif
   TEST_ENTRY  (fs_event_watch_invalid_path)
   TEST_ENTRY  (fs_event_no_callback_after_close)
