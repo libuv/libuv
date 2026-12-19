@@ -172,12 +172,19 @@ int uv__tcp_bind(uv_tcp_t* tcp,
   if (err)
     return err;
 
-  /* Only needed to rebind a specific port with lingering TIME_WAIT sockets.
-   * On FreeBSD, OpenBSD and DragonFly it also makes port 0 binds pick ports
-   * still in use, so the subsequent connect() fails with EADDRINUSE.
+  /* Needed only to rebind a specific port while TIME_WAIT sockets linger on it.
+   * For port 0 it does harm on the platforms below: the kernel may then pick a
+   * port still in use, and the subsequent connect() fails with EADDRINUSE.
+   * macOS 10.15 fixed it for IPv4 but still has this problem with IPv6.
+   *
+   * Linux still needs it for port 0: rebinding that port later only works if
+   * the lingering sockets had SO_REUSEADDR set too.
    */
   on = 1;
-#if defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__DragonFly__)
+#if defined(__APPLE__) || \
+    defined(__DragonFly__) || \
+    defined(__FreeBSD__) || \
+    defined(__OpenBSD__)
   if (uv__sockaddr_port(addr) == 0)
     on = 0;
 #endif
