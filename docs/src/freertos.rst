@@ -36,6 +36,9 @@ Things that work:
   :c:func:`uv_ip6_addr`, :c:func:`uv_ip4_name`, :c:func:`uv_ip6_name` and
   :c:func:`uv_ip_name`
 
+- :c:func:`uv_random` - synchronous only, needs ``getentropy()`` from the C
+  library or the board and returns ``UV_ENOSYS`` without it
+
 - :c:type:`uv_udp_t` - needs FreeRTOS-Plus-TCP, see `UDP`_ below
 
 Things that don't work (this list is not exhaustive):
@@ -45,7 +48,6 @@ Things that don't work (this list is not exhaustive):
 - :c:type:`uv_getaddrinfo_t` - not implemented
 - :c:type:`uv_pipe_t` - no pipes
 - :c:type:`uv_process_t` - no processes
-- :c:type:`uv_random_t` - no random pool
 - :c:type:`uv_signal_t` - no signals
 - :c:type:`uv_tcp_t` - not implemented
 - :c:type:`uv_work_t` - no thread pool (probably makes no sense on a MCU anyway)

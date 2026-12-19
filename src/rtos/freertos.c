@@ -28,6 +28,7 @@
 #include "semphr.h"
 #include "task.h"
 
+#include <errno.h>
 #include <stdarg.h>  /* va_list */
 #include <string.h>
 
@@ -527,6 +528,44 @@ int uv_is_active(const uv_handle_t* handle) {
 
 uint64_t uv_hrtime(void) {
   return uv__time(1000000000ull);  /* nanos */
+}
+
+/* FreeRTOS has no entropy source of its own, getentropy() comes from the C
+ * library or the board. It's weak so programs still link when neither has it.
+ */
+#pragma weak getentropy
+int getentropy(void* buf, size_t buflen);
+
+int uv_random(uv_loop_t* loop,
+              uv_random_t* req,
+              void* buf,
+              size_t buflen,
+              unsigned flags,
+              uv_random_cb cb) {
+  size_t pos;
+  size_t stride;
+
+  if (buflen > 0x7FFFFFFFu)
+    return UV_E2BIG;
+
+  if (flags != 0)
+    return UV_EINVAL;
+
+  if (cb != NULL)
+    return UV_ENOTSUP;  /* No thread pool. */
+
+  if (getentropy == NULL)
+    return UV_ENOSYS;
+
+  /* getentropy() returns an error for requests > 256 bytes. */
+  for (pos = 0, stride = 256; pos + stride < buflen; pos += stride)
+    if (getentropy((char*) buf + pos, stride))
+      return UV__ERR(errno);
+
+  if (getentropy((char*) buf + pos, buflen - pos))
+    return UV__ERR(errno);
+
+  return 0;
 }
 
 void uv_once(uv_once_t* once, void (*callback)(void)) {

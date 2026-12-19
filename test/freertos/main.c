@@ -32,6 +32,7 @@
 #include "FreeRTOS_Routing.h"
 #endif
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -381,6 +382,48 @@ static void test_unsupported(void) {
   ASSERT_OK(uv_loop_close(&loop));
 }
 
+/* Stands in for the entropy source of a board. Like the real thing, it rejects
+ * requests for more than 256 bytes. The bytes count up across calls, so the
+ * test can tell that every byte was written exactly once.
+ */
+int getentropy(void* buf, size_t buflen) {
+  static unsigned char next;
+  unsigned char* bytes;
+
+  if (buflen > 256) {
+    errno = EIO;
+    return -1;
+  }
+
+  for (bytes = buf; buflen > 0; buflen--)
+    *bytes++ = next++;
+
+  return 0;
+}
+
+static void random_cb(uv_random_t* req, int status, void* buf, size_t len) {
+  FAIL("random_cb called");
+}
+
+static void test_random(void) {
+  unsigned char buf[600];
+  uv_random_t req;
+  uv_loop_t loop;
+  size_t i;
+
+  ASSERT_EQ(uv_random(NULL, NULL, buf, sizeof(buf), -1, NULL), UV_EINVAL);
+  ASSERT_EQ(uv_random(NULL, NULL, buf, -1, 0, NULL), UV_E2BIG);
+
+  ASSERT_OK(uv_random(NULL, NULL, buf, sizeof(buf), 0, NULL));
+  for (i = 1; i < sizeof(buf); i++)
+    ASSERT_EQ(buf[i], (unsigned char) (buf[i - 1] + 1));
+
+  ASSERT_OK(uv_loop_init(&loop));
+  ASSERT_EQ(uv_random(&loop, &req, buf, sizeof(buf), 0, random_cb),
+            UV_ENOTSUP);
+  ASSERT_OK(uv_loop_close(&loop));
+}
+
 #ifdef TEST_UDP
 /* FreeRTOS-Plus-TCP calls this to pick ephemeral ports, among other things.
  * Good enough for a test, not for anything that needs unpredictable numbers.
@@ -540,6 +583,7 @@ static void main_task(void* arg) {
   test_barrier();
   test_key();
   test_unsupported();
+  test_random();
   test_loop_watchers();
   test_timer_and_async();
 #ifdef TEST_UDP
