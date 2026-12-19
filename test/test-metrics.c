@@ -31,6 +31,12 @@ typedef struct {
   uv_fs_t close_req;
 } fs_reqs_t;
 
+typedef struct {
+  uv_loop_t* loop;
+  uv_sem_t ready;
+  uv_sem_t stop;
+} idle_time_sampler_t;
+
 static uint64_t last_events_count;
 static char test_buf[] = "test-buffer\n";
 static fs_reqs_t fs_reqs;
@@ -120,6 +126,65 @@ TEST_IMPL(metrics_idle_time_thread) {
     uv_thread_join(&threads[i]);
   }
 
+  return 0;
+}
+
+
+static void sample_idle_time_cb(void* arg) {
+  idle_time_sampler_t* sampler;
+  uint64_t previous;
+  uint64_t current;
+  unsigned int i;
+
+  sampler = arg;
+  previous = 0;
+  uv_sem_post(&sampler->ready);
+
+  for (;;) {
+    for (i = 0; i < 1024; i++) {
+      current = uv_metrics_idle_time(sampler->loop);
+      ASSERT_UINT64_GE(current, previous);
+      previous = current;
+    }
+
+    if (uv_sem_trywait(&sampler->stop) == 0) {
+      break;
+    }
+  }
+}
+
+
+static void idle_time_work_cb(uv_work_t* req) {
+  /* Let the loop block without setting a poll timeout. */
+  uv_sleep(1);
+}
+
+
+TEST_IMPL(metrics_idle_time_monotonic) {
+  idle_time_sampler_t sampler;
+  uv_loop_t loop;
+  uv_work_t work;
+  uv_thread_t thread;
+  unsigned int i;
+
+  ASSERT_OK(uv_loop_init(&loop));
+  ASSERT_OK(uv_loop_configure(&loop, UV_METRICS_IDLE_TIME));
+  ASSERT_OK(uv_sem_init(&sampler.ready, 0));
+  ASSERT_OK(uv_sem_init(&sampler.stop, 0));
+  sampler.loop = &loop;
+
+  ASSERT_OK(uv_thread_create(&thread, sample_idle_time_cb, &sampler));
+  uv_sem_wait(&sampler.ready);
+  for (i = 0; i < 100; i++) {
+    ASSERT_OK(uv_queue_work(&loop, &work, idle_time_work_cb, NULL));
+    ASSERT_OK(uv_run(&loop, UV_RUN_DEFAULT));
+  }
+
+  uv_sem_post(&sampler.stop);
+  ASSERT_OK(uv_thread_join(&thread));
+  uv_sem_destroy(&sampler.ready);
+  uv_sem_destroy(&sampler.stop);
+  ASSERT_OK(uv_loop_close(&loop));
   return 0;
 }
 

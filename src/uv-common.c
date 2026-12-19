@@ -609,9 +609,8 @@ void uv__metrics_update_idle_time(uv_loop_t* loop) {
   if (loop_metrics->provider_entry_time == 0)
     return;
 
-  exit_time = uv_hrtime();
-
   uv_mutex_lock(&loop_metrics->lock);
+  exit_time = uv_hrtime();
   entry_time = loop_metrics->provider_entry_time;
   loop_metrics->provider_entry_time = 0;
   loop_metrics->provider_idle_time += exit_time - entry_time;
@@ -652,10 +651,10 @@ uint64_t uv_metrics_idle_time(uv_loop_t* loop) {
   uv_mutex_lock(&loop_metrics->lock);
   idle_time = loop_metrics->provider_idle_time;
   entry_time = loop_metrics->provider_entry_time;
-  uv_mutex_unlock(&loop_metrics->lock);
-
-  if (entry_time > 0)
+  if (entry_time > 0) {
     idle_time += uv_hrtime() - entry_time;
+  }
+  uv_mutex_unlock(&loop_metrics->lock);
   return idle_time;
 }
 
