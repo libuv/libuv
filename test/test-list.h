@@ -362,6 +362,7 @@ TEST_DECLARE   (spawn_fails_stdio_close)
 #endif
 TEST_DECLARE   (spawn_empty_env)
 TEST_DECLARE   (spawn_exit_code)
+TEST_DECLARE   (spawn_high_fds)
 #if defined(__sun) && !defined(__illumos__)
 TEST_DECLARE   (spawn_shell_command_not_found)
 #endif
@@ -1126,6 +1127,7 @@ TASK_LIST_START
 #endif
   TEST_ENTRY  (spawn_empty_env)
   TEST_ENTRY  (spawn_exit_code)
+  TEST_ENTRY  (spawn_high_fds)
 #if defined(__sun) && !defined(__illumos__)
   TEST_ENTRY  (spawn_shell_command_not_found)
 #endif
