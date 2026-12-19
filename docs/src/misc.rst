@@ -537,8 +537,18 @@ API
 
 .. c:function:: int uv_exepath(char* buffer, size_t* size)
 
-    Gets the executable path. You *must* call `uv_setup_args` before calling
-    this function.
+    Gets the executable path and stores it in `buffer`. On entry, `size` must
+    point to the size of `buffer` in bytes. On success, the buffer is null
+    terminated and `size` is set to the number of bytes copied, excluding the
+    null terminator.
+
+    The path may be truncated to fit the buffer even when this function returns
+    0. If the returned `size` equals the original buffer size minus 1, retry with
+    a larger buffer. An exact fit is indistinguishable from truncation, so this
+    may require an extra call. Unlike `uv_cwd`, this function does not report the
+    required buffer size with `UV_ENOBUFS`.
+
+    You *must* call `uv_setup_args` before calling this function.
 
     Be careful in setuid executables. On some platforms the executable path
     is an arbitrary string that is controlled by the user. On other platforms
