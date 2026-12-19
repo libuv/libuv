@@ -890,7 +890,7 @@ TEST_IMPL(spawn_stdio_greater_than_3) {
 
 
 TEST_IMPL(spawn_high_fds) {
-#ifdef __APPLE__
+#ifndef _WIN32
   struct rlimit rl;
   int dev_null_fd;
   int high_fd;
@@ -936,7 +936,7 @@ TEST_IMPL(spawn_high_fds) {
   MAKE_VALGRIND_HAPPY(uv_default_loop());
   return 0;
 #else
-  RETURN_SKIP("macOS only test.");
+  RETURN_SKIP("Unix only test");
 #endif
 }
 
