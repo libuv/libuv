@@ -2604,7 +2604,11 @@ TEST_IMPL(spawn_empty_command_line) {
   return 0;
 }
 
-#ifdef __linux__
+#if defined(_WIN32) || defined(__CYGWIN__)
+TEST_IMPL(spawn_exit_cb_closes_sibling) {
+  RETURN_SKIP("Test requires waitid(), not available on Windows or Cygwin.");
+}
+#else
 static uv_process_t sibling_processes[2];
 
 static void close_sibling_exit_cb(uv_process_t* process,
@@ -2631,8 +2635,8 @@ TEST_IMPL(spawn_exit_cb_closes_sibling) {
   for (i = 0; i < 2; i++)
     ASSERT_OK(uv_spawn(uv_default_loop(), &sibling_processes[i], &options));
 
-  /* Wait for both children to exit without reaping them, so that a single
-   * SIGCHLD dispatch finds both of them.
+  /* Wait for both children to exit without reaping them, so that the loop
+   * reaps both of them in a single pass.
    */
   for (i = 0; i < 2; i++)
     ASSERT_OK(waitid(P_PID,
