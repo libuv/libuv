@@ -68,6 +68,30 @@ TEST_IMPL(io_64_safe) {
   bufs2[0] = uv_buf_init(NULL, 0x40000001u);
   bufs2[1] = uv_buf_init(NULL, 0x40000001u);
 
+#ifdef _WIN32
+  /* Inspect the request copy without performing a multi-gigabyte read.
+   * The invalid descriptor stops the worker before it touches the buffers.
+   */
+  {
+    uv_buf_t read_bufs[3];
+
+    read_bufs[0] = bufs2[0];
+    read_bufs[1] = bufs2[1];
+    read_bufs[2] = buf;
+    ASSERT_EQ(UV_EBADF, uv_fs_read(NULL, &fs_req, -1, read_bufs, 3, 0, NULL));
+    ASSERT_EQ(2, fs_req.fs.info.nbufs);
+    ASSERT_EQ(0x40000001u, fs_req.fs.info.bufs[0].len);
+    ASSERT_EQ(0x7ffff000u - 0x40000001u, fs_req.fs.info.bufs[1].len);
+    ASSERT_EQ(0x40000001u, read_bufs[1].len);
+    uv_fs_req_cleanup(&fs_req);
+
+    ASSERT_EQ(UV_EBADF, uv_fs_read(NULL, &fs_req, -1, &buf, 1, -1, NULL));
+    ASSERT_EQ(0x7ffff000u, fs_req.fs.info.bufs[0].len);
+    ASSERT_EQ(INT32_MAX, buf.len);
+    uv_fs_req_cleanup(&fs_req);
+  }
+#endif
+
   /* ------------------------------------------------------------------ */
   /* uv_fs_write: reject synchronous filesystem write > UV__IO_MAX_BYTES.   */
   /* ------------------------------------------------------------------ */
