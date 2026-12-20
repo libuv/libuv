@@ -334,6 +334,46 @@ TEST_IMPL(spawn_fails_long_path_entry) {
   MAKE_VALGRIND_HAPPY(uv_default_loop());
   return 0;
 }
+
+
+/* PATH entries that don't exist (ENOENT) or aren't directories (ENOTDIR)
+ * are skipped and the lookup carries on with the next entry. */
+TEST_IMPL(spawn_path_skips_missing_entries) {
+  char path[3 * 1024 + 64];
+  char* env[2];
+  char* file;
+  size_t dir_len;
+
+  if (NULL != getenv("DYLD_LIBRARY_PATH") ||
+      NULL != getenv("LD_LIBRARY_PATH") ||
+      NULL != getenv("LIBPATH")) {
+    RETURN_SKIP("doesn't work with DYLD_LIBRARY_PATH/LD_LIBRARY_PATH/LIBPATH");
+  }
+
+  init_process_options("spawn_helper1", exit_cb);
+  file = strrchr(exepath, '/');
+  ASSERT_NOT_NULL(file);
+  file++;
+  dir_len = file - exepath - 1;
+
+  /* The executable itself as a PATH entry gives ENOTDIR. */
+  snprintf(path, sizeof(path), "PATH=/nonexistent-uv-path-entry:%s:%.*s",
+           exepath, (int) dir_len, exepath);
+  env[0] = path;
+  env[1] = NULL;
+
+  options.file = options.args[0] = file;
+  options.env = env;
+
+  ASSERT_OK(uv_spawn(uv_default_loop(), &process, &options));
+  ASSERT_OK(uv_run(uv_default_loop(), UV_RUN_DEFAULT));
+
+  ASSERT_EQ(1, exit_cb_called);
+  ASSERT_EQ(1, close_cb_called);
+
+  MAKE_VALGRIND_HAPPY(uv_default_loop());
+  return 0;
+}
 #endif
 
 

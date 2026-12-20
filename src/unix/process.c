@@ -980,6 +980,17 @@ static int uv__spawn_resolve_and_spawn(const uv_process_options_t* options,
     b[z - p] = '/';
     memcpy(b + (z - p) + (z > p), options->file, k + 1);
 
+    /* A failed posix_spawn() still creates a child, which is slow, so skip
+     * entries where the file plainly doesn't exist. Relative entries are
+     * resolved against options->cwd by the spawn itself, so only absolute
+     * ones can be checked from here. */
+    if (b[0] == '/' && access(b, F_OK) != 0 &&
+        (errno == ENOENT || errno == ENOTDIR)) {
+      err = errno;
+      p = z + 1;
+      continue;
+    }
+
     /* Try to spawn the new process file. If it fails with ENOENT, the
      * new process file is not in this PATH entry, continue with the next
      * PATH entry. */
