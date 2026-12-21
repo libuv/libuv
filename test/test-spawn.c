@@ -352,7 +352,7 @@ TEST_IMPL(spawn_path_skips_missing_entries) {
   /* The executable itself as a PATH entry gives ENOTDIR. */
   snprintf(path, sizeof(path), "/nonexistent-uv-path-entry:%s:%.*s",
            exepath, (int) dir_len, exepath);
-  ASSERT_OK(setenv("PATH", path, 1));
+  ASSERT_OK(uv_os_setenv("PATH", path));
 
   options.file = options.args[0] = file;
 
