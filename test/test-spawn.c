@@ -340,15 +340,8 @@ TEST_IMPL(spawn_fails_long_path_entry) {
  * are skipped and the lookup carries on with the next entry. */
 TEST_IMPL(spawn_path_skips_missing_entries) {
   char path[3 * 1024 + 64];
-  char* env[2];
   char* file;
   size_t dir_len;
-
-  if (NULL != getenv("DYLD_LIBRARY_PATH") ||
-      NULL != getenv("LD_LIBRARY_PATH") ||
-      NULL != getenv("LIBPATH")) {
-    RETURN_SKIP("doesn't work with DYLD_LIBRARY_PATH/LD_LIBRARY_PATH/LIBPATH");
-  }
 
   init_process_options("spawn_helper1", exit_cb);
   file = strrchr(exepath, '/');
@@ -357,13 +350,11 @@ TEST_IMPL(spawn_path_skips_missing_entries) {
   dir_len = file - exepath - 1;
 
   /* The executable itself as a PATH entry gives ENOTDIR. */
-  snprintf(path, sizeof(path), "PATH=/nonexistent-uv-path-entry:%s:%.*s",
+  snprintf(path, sizeof(path), "/nonexistent-uv-path-entry:%s:%.*s",
            exepath, (int) dir_len, exepath);
-  env[0] = path;
-  env[1] = NULL;
+  ASSERT_OK(setenv("PATH", path, 1));
 
   options.file = options.args[0] = file;
-  options.env = env;
 
   ASSERT_OK(uv_spawn(uv_default_loop(), &process, &options));
   ASSERT_OK(uv_run(uv_default_loop(), UV_RUN_DEFAULT));
