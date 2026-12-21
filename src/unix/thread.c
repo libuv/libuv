@@ -948,16 +948,6 @@ int uv__thread_getname(uv_thread_t* tid, char* name, size_t size) {
   name[size - 1] = '\0';
   return 0;
 }
-#elif defined(__APPLE__)
-int uv__thread_getname(uv_thread_t* tid, char* name, size_t size) {
-  char thread_name[UV_PTHREAD_MAX_NAMELEN_NP];
-  if (pthread_getname_np(*tid, thread_name, sizeof(thread_name)) != 0)
-    return UV__ERR(errno);
-
-  strncpy(name, thread_name, size - 1);
-  name[size - 1] = '\0';
-  return 0;
-}
 #else
 int uv__thread_getname(uv_thread_t* tid, char* name, size_t size) {
   int r;
