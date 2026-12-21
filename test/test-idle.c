@@ -84,6 +84,7 @@ TEST_IMPL(idle_starvation) {
 
   r = uv_timer_init(uv_default_loop(), &timer_handle);
   ASSERT_OK(r);
+  uv_update_time(uv_default_loop());
   r = uv_timer_start(&timer_handle, timer_cb, 50, 0);
   ASSERT_OK(r);
 

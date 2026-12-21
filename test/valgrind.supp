@@ -1,0 +1,10 @@
+{
+   thread_detach: the thread can outlive main
+   Memcheck:Leak
+   match-leak-kinds: possible
+   fun:calloc
+   ...
+   fun:_dl_allocate_tls
+   ...
+   fun:run_test_thread_detach
+}
