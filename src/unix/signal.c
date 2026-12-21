@@ -167,7 +167,7 @@ static uv_signal_t* uv__signal_first_handle(int signum) {
   uv_signal_t* handle;
 
   lookup.signum = signum;
-  lookup.u.fd = 0; /* used to store the one-shot flag */
+  lookup.u.fd = 0;  /* used to store the one-shot flag */
   lookup.loop = NULL;
 
   handle = RB_NFIND(uv__signal_tree_s, &uv__signal_tree, &lookup);
@@ -338,6 +338,11 @@ void uv__signal_loop_cleanup(uv_loop_t* loop) {
 }
 
 
+static int uv__is_oneshot(const uv_signal_t* handle) {
+  return handle->u.fd;
+}
+
+
 int uv_signal_init(uv_loop_t* loop, uv_signal_t* handle) {
   int err;
 
@@ -414,7 +419,7 @@ static int uv__signal_start(uv_signal_t* handle,
    * Also in case there's only one-shot handlers and a regular handler comes in.
    */
   first_handle = uv__signal_first_handle(signum);
-  if (first_handle == NULL || (!oneshot && first_handle->u.fd)) {
+  if (first_handle == NULL || (!oneshot && uv__is_oneshot(first_handle))) {
     err = uv__signal_register_handler(signum, oneshot);
     if (err) {
       /* Registering the signal handler failed. Must be an invalid signal. */
@@ -485,7 +490,7 @@ void uv__signal_event(uv_loop_t* loop, uv__io_t* w, unsigned int events) {
 
       handle->dispatched_signals++;
 
-      if (handle->u.fd)
+      if (uv__is_oneshot(handle))
         uv__signal_stop(handle);
     }
 
@@ -510,8 +515,8 @@ static int uv__signal_compare(uv_signal_t* w1, uv_signal_t* w2) {
   if (w1->signum > w2->signum) return 1;
 
   /* Sort regular watchers before one-shot watchers. */
-  if (w1->u.fd < w2->u.fd) return -1;
-  if (w1->u.fd > w2->u.fd) return 1;
+  if (uv__is_oneshot(w1) < uv__is_oneshot(w2)) return -1;
+  if (uv__is_oneshot(w1) > uv__is_oneshot(w2)) return 1;
 
   /* Sort by loop pointer, so we can easily look up the first item after
    * { .signum = x, .loop = NULL }.
@@ -555,7 +560,7 @@ static void uv__signal_stop(uv_signal_t* handle) {
   first_handle = uv__signal_first_handle(handle->signum);
   if (first_handle == NULL) {
     uv__signal_unregister_handler(handle->signum);
-  } else if (first_handle->u.fd && !handle->u.fd) {
+  } else if (uv__is_oneshot(first_handle) && !uv__is_oneshot(handle)) {
     ret = uv__signal_register_handler(handle->signum, 1);
     assert(ret == 0);
     (void)ret;
