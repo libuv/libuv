@@ -2777,8 +2777,11 @@ int uv_fs_event_start(uv_fs_event_t* handle,
 
   len = strlen(path) + 1;
   w = uv__malloc(sizeof(*w) + len);
-  if (w == NULL)
+  if (w == NULL) {
+    /* The watch is new, no other handle uses it. Don't leak it. */
+    inotify_rm_watch(loop->inotify_fd, wd);
     return UV_ENOMEM;
+  }
 
   w->wd = wd;
   w->path = memcpy(w + 1, path, len);
