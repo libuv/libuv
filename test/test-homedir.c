@@ -75,6 +75,20 @@ TEST_IMPL(homedir) {
   len = sizeof homedir;
   r = uv_os_homedir(homedir, &len);
   ASSERT_EQ(r, UV_ENOENT);
+#else
+  /* Test that all trailing slashes are removed, but the root / is left as
+   * is. */
+  ASSERT_OK(uv_os_setenv("HOME", "/tmp//"));
+  len = sizeof homedir;
+  ASSERT_OK(uv_os_homedir(homedir, &len));
+  ASSERT_EQ(4, len);
+  ASSERT_STR_EQ("/tmp", homedir);
+
+  ASSERT_OK(uv_os_setenv("HOME", "/"));
+  len = sizeof homedir;
+  ASSERT_OK(uv_os_homedir(homedir, &len));
+  ASSERT_EQ(1, len);
+  ASSERT_STR_EQ("/", homedir);
 #endif
 
   return 0;
