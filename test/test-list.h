@@ -81,6 +81,7 @@ TEST_DECLARE   (tty_full_reset)
 TEST_DECLARE   (tty_escape_sequence_processing)
 #endif
 TEST_DECLARE   (tty_file)
+TEST_DECLARE   (tty_close_restores_mode)
 TEST_DECLARE   (tty_pty)
 TEST_DECLARE   (tty_pty_partial)
 TEST_DECLARE   (stdio_over_pipes)
@@ -747,6 +748,7 @@ TASK_LIST_START
   TEST_ENTRY  (tty_escape_sequence_processing)
 #endif
   TEST_ENTRY  (tty_file)
+  TEST_ENTRY  (tty_close_restores_mode)
   TEST_ENTRY  (tty_pty)
   TEST_ENTRY  (tty_pty_partial)
   TEST_ENTRY  (stdio_over_pipes)
