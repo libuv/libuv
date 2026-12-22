@@ -68,7 +68,9 @@ int uv_exepath(char* buffer, size_t* size) {
   if (buffer == NULL || size == NULL || *size == 0)
     return UV_EINVAL;
 
-  realpath(_cmdname(NULL), path);
+  if (realpath(_cmdname(NULL), path) == NULL)
+    return UV__ERR(errno);
+
   strlcpy(buffer, path, *size);
   *size = strlen(buffer);
   return 0;
@@ -132,8 +134,8 @@ int uv_resident_set_memory(size_t* rss) {
   procfs_asinfo asinfo;
 
   fd = uv__open_cloexec("/proc/self/ctl", O_RDONLY);
-  if (fd == -1)
-    return UV__ERR(errno);
+  if (fd < 0)
+    return fd;
 
   if (devctl(fd, DCMD_PROC_ASINFO, &asinfo, sizeof(asinfo), 0) == -1) {
     uv__close(fd);
