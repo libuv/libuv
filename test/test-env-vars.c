@@ -22,6 +22,15 @@
 #include "uv.h"
 #include "task.h"
 #include <string.h>
+#if defined(__APPLE__)
+# include <TargetConditionals.h>
+# if !TARGET_OS_IPHONE
+#  include <crt_externs.h>
+#  define environ (*_NSGetEnviron())
+# endif
+#elif !defined(_WIN32)
+extern char** environ;
+#endif
 
 #define BUF_SIZE 10
 
@@ -173,6 +182,35 @@ TEST_IMPL(env_vars) {
     ASSERT_OK(uv_os_unsetenv(name));
     free(p);
   }
+
+#if !defined(_WIN32) && !(defined(__APPLE__) && TARGET_OS_IPHONE)
+  /* Test uv_os_environ() when environ is NULL or empty. */
+  {
+    char** saved_environ = environ;
+    char* empty_env[] = { NULL };
+    uv_env_item_t dummy;
+
+    environ = NULL;
+    envitems = &dummy;
+    envcount = 1;
+    r = uv_os_environ(&envitems, &envcount);
+    environ = saved_environ;
+    ASSERT_OK(r);
+    ASSERT_NULL(envitems);
+    ASSERT_EQ(0, envcount);
+    uv_os_free_environ(envitems, envcount);
+
+    environ = empty_env;
+    envitems = &dummy;
+    envcount = 1;
+    r = uv_os_environ(&envitems, &envcount);
+    environ = saved_environ;
+    ASSERT_OK(r);
+    ASSERT_NULL(envitems);
+    ASSERT_EQ(0, envcount);
+    uv_os_free_environ(envitems, envcount);
+  }
+#endif
 
   return 0;
 }
