@@ -1423,6 +1423,7 @@ int uv_os_get_group(uv_group_t* grp, uv_uid_t gid) {
   struct group* result;
   char* buf;
   char* gr_mem;
+  const char* gr_name;
   size_t bufsize;
   size_t name_size;
   long members;
@@ -1459,12 +1460,15 @@ int uv_os_get_group(uv_group_t* grp, uv_uid_t gid) {
     return UV_ENOENT;
 
   /* Allocate memory for the groupname and members. */
-  name_size = strlen(gp.gr_name) + 1;
+  gr_name = gp.gr_name != NULL ? gp.gr_name : "";
+  name_size = strlen(gr_name) + 1;
   members = 0;
   mem_size = sizeof(char*);
-  for (r = 0; gp.gr_mem[r] != NULL; r++) {
-    mem_size += strlen(gp.gr_mem[r]) + 1 + sizeof(char*);
-    members++;
+  if (gp.gr_mem != NULL) {
+    for (r = 0; gp.gr_mem[r] != NULL; r++) {
+      mem_size += strlen(gp.gr_mem[r]) + 1 + sizeof(char*);
+      members++;
+    }
   }
 
   gr_mem = uv__malloc(name_size + mem_size);
@@ -1486,7 +1490,7 @@ int uv_os_get_group(uv_group_t* grp, uv_uid_t gid) {
 
   /* Copy the groupname */
   grp->groupname = gr_mem;
-  memcpy(grp->groupname, gp.gr_name, name_size);
+  memcpy(grp->groupname, gr_name, name_size);
   gr_mem += name_size;
 
   /* Copy the gid */
