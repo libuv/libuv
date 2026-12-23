@@ -859,7 +859,6 @@ void fs__read(uv_fs_t* req) {
   DWORD error;
   int result;
   unsigned int index;
-  ULONG pos;
   LARGE_INTEGER original_position;
   LARGE_INTEGER zero_offset;
   int restore_position;
@@ -893,11 +892,9 @@ void fs__read(uv_fs_t* req) {
   }
 
   index = 0;
-  pos = 0;
   bytes = 0;
   do {
     DWORD incremental_bytes;
-    DWORD to_read;
     uv_buf_t* buf;
 
     if (offset != -1) {
@@ -907,22 +904,15 @@ void fs__read(uv_fs_t* req) {
     }
 
     buf = &req->fs.info.bufs[index];
-    to_read = buf->len - pos;
-    if (to_read > UV__IO_MAX_BYTES)
-      to_read = UV__IO_MAX_BYTES;
     result = ReadFile(handle,
-                      buf->base + pos,
-                      to_read,
+                      buf->base,
+                      buf->len,
                       &incremental_bytes,
                       overlapped_ptr);
     bytes += incremental_bytes;
-    if (incremental_bytes < to_read)
+    if (incremental_bytes < buf->len)
       break;  /* Short read, same as readv(). */
-    pos += to_read;
-    if (pos == buf->len) {
-      pos = 0;
-      ++index;
-    }
+    ++index;
   } while (result && index < req->fs.info.nbufs);
 
   if (restore_position)
@@ -3321,6 +3311,9 @@ int uv_fs_read(uv_loop_t* loop,
                unsigned int nbufs,
                int64_t offset,
                uv_fs_cb cb) {
+  unsigned int i;
+  unsigned int remaining;
+
   INIT(UV_FS_READ);
 
   if (bufs == NULL || nbufs == 0) {
@@ -3330,7 +3323,6 @@ int uv_fs_read(uv_loop_t* loop,
 
   req->file.fd = fd;
 
-  req->fs.info.nbufs = nbufs;
   req->fs.info.bufs = req->fs.info.bufsml;
   if (nbufs > ARRAY_SIZE(req->fs.info.bufsml))
     req->fs.info.bufs = uv__malloc(nbufs * sizeof(*bufs));
@@ -3340,8 +3332,17 @@ int uv_fs_read(uv_loop_t* loop,
     return UV_ENOMEM;
   }
 
-  memcpy(req->fs.info.bufs, bufs, nbufs * sizeof(*bufs));
-
+  /* Bound the whole read, including file-mapped reads, so the byte
+   * count fits in the synchronous return value. Only trim our copy.
+   */
+  remaining = UV__IO_MAX_BYTES;
+  for (i = 0; i < nbufs && remaining > 0; i++) {
+    req->fs.info.bufs[i] = bufs[i];
+    if (bufs[i].len > remaining)
+      req->fs.info.bufs[i].len = remaining;
+    remaining -= req->fs.info.bufs[i].len;
+  }
+  req->fs.info.nbufs = i;
   req->fs.info.offset = offset;
   POST;
 }
