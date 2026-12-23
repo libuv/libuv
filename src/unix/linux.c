@@ -2742,6 +2742,7 @@ int uv_fs_event_start(uv_fs_event_t* handle,
                       uv_fs_event_cb cb,
                       const char* path,
                       unsigned int flags) {
+  struct watcher_list* existing;
   struct watcher_list* w;
   uv_loop_t* loop;
   size_t len;
@@ -2767,20 +2768,25 @@ int uv_fs_event_start(uv_fs_event_t* handle,
          | IN_MOVED_FROM
          | IN_MOVED_TO;
 
-  wd = inotify_add_watch(loop->inotify_fd, path, events);
-  if (wd == -1)
-    return UV__ERR(errno);
-
-  w = find_watcher(loop, wd);
-  if (w)
-    goto no_insert;
-
+  /* Allocate before adding the watch, so that nothing can fail afterwards. */
   len = strlen(path) + 1;
   w = uv__malloc(sizeof(*w) + len);
-  if (w == NULL) {
-    /* The watch is new, no other handle uses it. Don't leak it. */
-    inotify_rm_watch(loop->inotify_fd, wd);
+  if (w == NULL)
     return UV_ENOMEM;
+
+  wd = inotify_add_watch(loop->inotify_fd, path, events);
+  if (wd == -1) {
+    err = UV__ERR(errno);
+    uv__free(w);
+    return err;
+  }
+
+  /* The path may already be watched, then the new list isn't needed. */
+  existing = find_watcher(loop, wd);
+  if (existing != NULL) {
+    uv__free(w);
+    w = existing;
+    goto no_insert;
   }
 
   w->wd = wd;
