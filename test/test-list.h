@@ -360,6 +360,7 @@ TEST_DECLARE   (spawn_fails_check_for_waitpid_cleanup)
 TEST_DECLARE   (spawn_fails_long_path_entry)
 TEST_DECLARE   (spawn_path_skips_missing_entries)
 TEST_DECLARE   (spawn_fails_stdio_close)
+TEST_DECLARE   (spawn_fails_open_stream)
 #endif
 TEST_DECLARE   (spawn_empty_env)
 TEST_DECLARE   (spawn_exit_code)
@@ -1127,6 +1128,7 @@ TASK_LIST_START
   TEST_ENTRY  (spawn_fails_long_path_entry)
   TEST_ENTRY  (spawn_path_skips_missing_entries)
   TEST_ENTRY  (spawn_fails_stdio_close)
+  TEST_ENTRY  (spawn_fails_open_stream)
 #endif
   TEST_ENTRY  (spawn_empty_env)
   TEST_ENTRY  (spawn_exit_code)
