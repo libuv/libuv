@@ -40,6 +40,7 @@ int uv__getaddrinfo_translate_error(int sys_err) {
     case WSANO_RECOVERY:          return UV_EAI_FAIL;
     case WSAEAFNOSUPPORT:         return UV_EAI_FAMILY;
     case WSA_NOT_ENOUGH_MEMORY:   return UV_EAI_MEMORY;
+    case WSANO_DATA:              return UV_EAI_NODATA;
     case WSAHOST_NOT_FOUND:       return UV_EAI_NONAME;
     case WSATYPE_NOT_FOUND:       return UV_EAI_SERVICE;
     case WSAESOCKTNOSUPPORT:      return UV_EAI_SOCKTYPE;

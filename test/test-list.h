@@ -342,6 +342,7 @@ TEST_DECLARE   (getaddrinfo_invalid_utf8)
 TEST_DECLARE   (getaddrinfo_basic)
 TEST_DECLARE   (getaddrinfo_basic_sync)
 TEST_DECLARE   (getaddrinfo_concurrent)
+TEST_DECLARE   (getaddrinfo_translate_error)
 TEST_DECLARE   (gethostname)
 TEST_DECLARE   (getnameinfo_basic_ip4)
 TEST_DECLARE   (getnameinfo_basic_ip4_sync)
@@ -1090,6 +1091,7 @@ TASK_LIST_START
   TEST_ENTRY  (getaddrinfo_basic)
   TEST_ENTRY  (getaddrinfo_basic_sync)
   TEST_ENTRY  (getaddrinfo_concurrent)
+  TEST_ENTRY  (getaddrinfo_translate_error)
 
   TEST_ENTRY  (gethostname)
 
