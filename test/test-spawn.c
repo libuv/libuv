@@ -334,6 +334,37 @@ TEST_IMPL(spawn_fails_long_path_entry) {
   MAKE_VALGRIND_HAPPY(uv_default_loop());
   return 0;
 }
+
+
+/* PATH entries that don't exist (ENOENT) or aren't directories (ENOTDIR)
+ * are skipped and the lookup carries on with the next entry. */
+TEST_IMPL(spawn_path_skips_missing_entries) {
+  char path[3 * 1024 + 64];
+  char* file;
+  size_t dir_len;
+
+  init_process_options("spawn_helper1", exit_cb);
+  file = strrchr(exepath, '/');
+  ASSERT_NOT_NULL(file);
+  file++;
+  dir_len = file - exepath - 1;
+
+  /* The executable itself as a PATH entry gives ENOTDIR. */
+  snprintf(path, sizeof(path), "/nonexistent-uv-path-entry:%s:%.*s",
+           exepath, (int) dir_len, exepath);
+  ASSERT_OK(uv_os_setenv("PATH", path));
+
+  options.file = options.args[0] = file;
+
+  ASSERT_OK(uv_spawn(uv_default_loop(), &process, &options));
+  ASSERT_OK(uv_run(uv_default_loop(), UV_RUN_DEFAULT));
+
+  ASSERT_EQ(1, exit_cb_called);
+  ASSERT_EQ(1, close_cb_called);
+
+  MAKE_VALGRIND_HAPPY(uv_default_loop());
+  return 0;
+}
 #endif
 
 
