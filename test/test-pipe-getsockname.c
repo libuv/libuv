@@ -83,13 +83,13 @@ static void pipe_client_connect_cb(uv_connect_t* req, int status) {
 #if defined(__linux__)
 /* Socket name looks like \0[0-9a-f]{5}, e.g. "\0bad42" */
 static void check_is_autobind_abstract_socket_name(const char *p, size_t len) {
-  ASSERT_EQ(len, 6);
-  ASSERT_EQ(*p, '\0');
+  size_t i;
 
-  while (*p != '\0') {
-    ASSERT((*p >= '0' && *p <= '9') || (*p >= 'a' && *p <= 'f'));
-    p++;
-  }
+  ASSERT_EQ(len, 6);
+  ASSERT_EQ(p[0], '\0');
+
+  for (i = 1; i < len; i++)
+    ASSERT((p[i] >= '0' && p[i] <= '9') || (p[i] >= 'a' && p[i] <= 'f'));
 }
 
 
@@ -279,9 +279,9 @@ TEST_IMPL(pipe_getsockname_autobind) {
   size_t buflen;
 
   buflen = sizeof(buf);
-  memset(buf, 0, sizeof(buf));
   ASSERT_OK(uv_pipe_init(uv_default_loop(), &pipe_server, 0));
-  ASSERT_OK(uv_pipe_bind2(&pipe_server, "", 0, 0));
+  /* A zero length must ignore the bytes at name. */
+  ASSERT_OK(uv_pipe_bind2(&pipe_server, "unused", 0, 0));
   ASSERT_OK(uv_pipe_getsockname(&pipe_server, buf, &buflen));
   check_is_autobind_abstract_socket_name(buf, buflen);
   ASSERT_OK(uv_listen((uv_stream_t*) &pipe_server, 0,
@@ -289,7 +289,7 @@ TEST_IMPL(pipe_getsockname_autobind) {
   ASSERT_OK(uv_pipe_init(uv_default_loop(), &pipe_client, 0));
   ASSERT_OK(uv_pipe_connect2(&connect_req, &pipe_client,
                              buf,
-                             1 + strlen(&buf[1]),
+                             buflen,
                              0,
                              pipe_client_autobind_connect_cb));
   ASSERT_OK(uv_run(uv_default_loop(), UV_RUN_DEFAULT));
