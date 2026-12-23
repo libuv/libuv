@@ -2184,7 +2184,7 @@ static char* uv__cgroup1_find_memory_controller(char buf[static 1024],
 
   /* Seek to the memory controller line. */
   p = strchr(buf, ':');
-  while (p != NULL && strncmp(p, ":memory:", 8)) {
+  while (p != NULL && strncmp(p, ":memory:/", 9)) {
     p = strchr(p, '\n');
     if (p != NULL)
       p = strchr(p, ':');
