@@ -345,3 +345,73 @@ TEST_IMPL(utf16_to_wtf8_exact_fill) {
 
   return 0;
 }
+
+
+TEST_IMPL(utf16_to_wtf8_enobufs_len) {
+  static const uint16_t u2[] = { 0x00E9, 0 };          /* 2-byte UTF-8 */
+  static const uint16_t u3[] = { 0x4E2D, 0 };          /* 3-byte UTF-8 */
+  static const uint16_t u4[] = { 0xD83D, 0xDE00, 0 };  /* 4-byte UTF-8 */
+  static const uint16_t multi[] = { 0x0041, 0x4E2D, 0 }; /* 1 + 3 = 4 bytes */
+  char buf[16];
+  char* target;
+  size_t len;
+  size_t cap;
+
+  /* 2-byte char into 1-byte capacity */
+  target = buf;
+  len = 1;
+  ASSERT_EQ(UV_ENOBUFS, uv_utf16_to_wtf8(u2, 1, &target, &len));
+  ASSERT_EQ(2, len);
+
+  /* 3-byte char into 0, 1, 2-byte capacity (both explicit and NUL-terminated) */
+  for (cap = 0; cap < 3; cap++) {
+    target = buf;
+    len = cap;
+    ASSERT_EQ(UV_ENOBUFS, uv_utf16_to_wtf8(u3, 1, &target, &len));
+    ASSERT_EQ(3, len);
+
+    target = buf;
+    len = cap;
+    ASSERT_EQ(UV_ENOBUFS, uv_utf16_to_wtf8(u3, -1, &target, &len));
+    ASSERT_EQ(3, len);
+  }
+
+  /* 4-byte surrogate pair into 0, 1, 2, 3-byte capacity */
+  for (cap = 0; cap < 4; cap++) {
+    target = buf;
+    len = cap;
+    ASSERT_EQ(UV_ENOBUFS, uv_utf16_to_wtf8(u4, 2, &target, &len));
+    ASSERT_EQ(4, len);
+
+    target = buf;
+    len = cap;
+    ASSERT_EQ(UV_ENOBUFS, uv_utf16_to_wtf8(u4, -1, &target, &len));
+    ASSERT_EQ(4, len);
+  }
+
+  /* ASCII followed by 4-byte surrogate pair overflowing mid-pair */
+  {
+    static const uint16_t ascii_u4[] = { 0x0041, 0xD83D, 0xDE00, 0 };
+    target = buf;
+    len = 2;
+    ASSERT_EQ(UV_ENOBUFS, uv_utf16_to_wtf8(ascii_u4, 3, &target, &len));
+    ASSERT_EQ(5, len);
+  }
+
+  /* Retry using the reported length must succeed with exact output */
+  target = buf;
+  len = 2;
+  ASSERT_EQ(UV_ENOBUFS, uv_utf16_to_wtf8(u3, 1, &target, &len));
+  ASSERT_EQ(3, len);
+  ASSERT_OK(uv_utf16_to_wtf8(u3, 1, &target, &len));
+  ASSERT_EQ(3, len);
+  ASSERT_MEM_EQ(buf, "\xE4\xB8\xAD\0", 4);
+
+  /* Multi-char input where 2nd char overflows still reports exact length */
+  target = buf;
+  len = 2;
+  ASSERT_EQ(UV_ENOBUFS, uv_utf16_to_wtf8(multi, 2, &target, &len));
+  ASSERT_EQ(4, len);
+
+  return 0;
+}
