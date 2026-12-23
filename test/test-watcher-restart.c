@@ -25,8 +25,9 @@
 #ifndef _WIN32
 # include <sys/socket.h>
 # include <unistd.h>
+#endif
 
-static uv_pipe_t peers[2];
+static uv_tcp_t peers[2];
 static uv_write_t write_reqs[2];
 static char slab[64];
 static char big[65536];
@@ -62,16 +63,21 @@ static void read_cb(uv_stream_t* stream, ssize_t nread, const uv_buf_t* buf) {
     ASSERT_OK(uv_read_stop((uv_stream_t*) &peers[victim]));
   }
 }
-#endif  /* !_WIN32 */
+
+
+static void close_socket(uv_os_sock_t sock) {
+#ifdef _WIN32
+  ASSERT_OK(closesocket(sock));
+#else
+  ASSERT_OK(close(sock));
+#endif
+}
 
 
 /* Stop reading in the same poll that delivers the read event, then start again
  * before the next poll. The event must be registered with kqueue again.
  */
 TEST_IMPL(watcher_read_restart_same_poll) {
-#ifdef _WIN32
-  RETURN_SKIP("Test not implemented on Windows.");
-#else
   uv_loop_t* loop;
   uv_os_sock_t fds[2][2];
   uv_buf_t buf;
@@ -81,9 +87,9 @@ TEST_IMPL(watcher_read_restart_same_poll) {
   buf = uv_buf_init(big, sizeof(big));
 
   for (i = 0; i < 2; i++) {
-    ASSERT_OK(uv_socketpair(SOCK_STREAM, 0, fds[i], 0, 0));
-    ASSERT_OK(uv_pipe_init(loop, &peers[i], 0));
-    ASSERT_OK(uv_pipe_open(&peers[i], fds[i][1]));
+    ASSERT_OK(uv_socketpair(SOCK_STREAM, 0, fds[i], 0, UV_NONBLOCK_PIPE));
+    ASSERT_OK(uv_tcp_init(loop, &peers[i]));
+    ASSERT_OK(uv_tcp_open(&peers[i], fds[i][1]));
 
     /* Fill the send buffer so that the uv_write() stays queued. */
     while (uv_try_write((uv_stream_t*) &peers[i], &buf, 1) > 0);
@@ -112,9 +118,8 @@ TEST_IMPL(watcher_read_restart_same_poll) {
   uv_run(loop, UV_RUN_DEFAULT);
 
   for (i = 0; i < 2; i++)
-    ASSERT_OK(close(fds[i][0]));
+    close_socket(fds[i][0]);
 
   MAKE_VALGRIND_HAPPY(loop);
   return 0;
-#endif
 }
