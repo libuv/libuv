@@ -455,8 +455,12 @@ static void uv__process_child_init(const uv_process_options_t* options,
   if ((options->flags & UV_PROCESS_SETUID) && setuid(options->uid))
     uv__write_errno(error_fd);
 
-  if (options->env != NULL)
+  if (options->env != NULL) {
     environ = options->env;
+  } else if (environ == NULL) {
+    static char* empty_env[] = { NULL };
+    environ = empty_env;
+  }
 
   /* Reset signal mask just before exec. */
   sigemptyset(&signewset);
@@ -553,7 +557,10 @@ static int uv__spawn_dragonfly_sigdefault_works(void) {
 
   /* The child is created before the error is known, so reap it either way. */
   pid = -1;
-  err = posix_spawn(&pid, "", NULL, &attrs, args, environ);
+  {
+    char* empty_env[] = { NULL };
+    err = posix_spawn(&pid, "", NULL, &attrs, args, empty_env);
+  }
   (void) posix_spawnattr_destroy(&attrs);
 
   if (pid > 0)
@@ -899,6 +906,9 @@ char* uv__spawn_find_path_in_env(char** env) {
   char** env_iterator;
   const char path_var[] = "PATH=";
 
+  if (env == NULL)
+    return NULL;
+
   /* Look for an environment variable called PATH in the
    * provided env array, and return its value if found */
   for (env_iterator = env; *env_iterator != NULL; env_iterator++) {
@@ -933,9 +943,12 @@ static int uv__spawn_resolve_and_spawn(const uv_process_options_t* options,
 
   /* The environment for the child process is that of the parent unless overridden
    * by options->env */
+  char* empty_env[1] = { NULL };
   char** env = environ;
   if (options->env != NULL)
     env = options->env;
+  if (env == NULL)
+    env = empty_env;
 
   /* If options->file contains a slash, posix_spawn/posix_spawnp should behave
    * the same, and do not involve PATH resolution at all. The libc
