@@ -427,6 +427,7 @@ endif
 
 if ANDROID
 libuv_la_CFLAGS += -D_GNU_SOURCE
+libuv_la_SOURCES += src/unix/random-getentropy.c
 endif
 
 if CYGWIN
