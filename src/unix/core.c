@@ -1162,17 +1162,15 @@ int uv_getrusage_thread(uv_rusage_t* rusage) {
   kern_return_t kr;
   thread_t thread;
 
-  thread = mach_thread_self();
+  thread = pthread_mach_thread_np(pthread_self());
   count = THREAD_BASIC_INFO_COUNT;
   kr = thread_info(thread,
                    THREAD_BASIC_INFO,
                    (thread_info_t)&info,
                    &count);
 
-  if (kr != KERN_SUCCESS) {
-    mach_port_deallocate(mach_task_self(), thread);
+  if (kr != KERN_SUCCESS)
     return UV_EINVAL;
-  }
 
   memset(rusage, 0, sizeof(*rusage));
 
@@ -1180,8 +1178,6 @@ int uv_getrusage_thread(uv_rusage_t* rusage) {
   rusage->ru_utime.tv_usec = info.user_time.microseconds;
   rusage->ru_stime.tv_sec = info.system_time.seconds;
   rusage->ru_stime.tv_usec = info.system_time.microseconds;
-
-  mach_port_deallocate(mach_task_self(), thread);
 
   return 0;
 
