@@ -1522,7 +1522,13 @@ int uv_os_environ(uv_env_item_t** envitems, int* count) {
   *envitems = NULL;
   *count = 0;
 
+  if (environ == NULL)
+    return 0;
+
   for (i = 0; environ[i] != NULL; i++);
+
+  if (i == 0)
+    return 0;
 
   *envitems = uv__calloc(i, sizeof(**envitems));
 
