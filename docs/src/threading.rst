@@ -93,6 +93,7 @@ Threads
     If `UV_THREAD_HAS_STACK_SIZE` is set, `stack_size` specifies a stack size for the new thread.
     `0` indicates that the default value should be used, i.e. behaves as if the flag was not set.
     Other values will be rounded up to the nearest page boundary.
+    Returns `UV_EINVAL` if the rounded up value does not fit in a `size_t`.
 
     .. versionadded:: 1.26.0
 
