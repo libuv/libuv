@@ -171,6 +171,8 @@ static int uv__process_title_lookup(void) {
   return 0;
 
 out:
+  memset(&ls, 0, sizeof(ls));
+
   if (core_foundation_handle != NULL)
     dlclose(core_foundation_handle);
 
