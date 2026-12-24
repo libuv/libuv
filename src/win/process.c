@@ -1258,12 +1258,14 @@ static int uv__kill(HANDLE process_handle, int signum) {
     /* Get PID of target process. */
     pid = GetProcessId(process_handle);
 
-    /* Get LocalDumps directory path. */
+    /* Get LocalDumps directory path. Read the same registry view as WER
+     * does, the native one: a 32-bit process on 64-bit Windows would
+     * otherwise be redirected to WOW6432Node and find no key there. */
     ret = RegOpenKeyExW(
         HKEY_LOCAL_MACHINE,
         L"SOFTWARE\\Microsoft\\Windows\\Windows Error Reporting\\LocalDumps",
         0,
-        KEY_QUERY_VALUE,
+        KEY_QUERY_VALUE | KEY_WOW64_64KEY,
         &registry_key);
     if (ret == ERROR_SUCCESS) {
       HANDLE hDumpFile = NULL;
