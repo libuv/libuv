@@ -71,15 +71,28 @@ int uv_inet_ntop(int af, const void* src, char* dst, size_t size) {
 
 
 static int inet_ntop4(const unsigned char *src, char *dst, size_t size) {
-  static const char fmt[] = "%u.%u.%u.%u";
   char tmp[UV__INET_ADDRSTRLEN];
-  int l;
+  char* p;
+  unsigned int i;
+  unsigned int octet;
+  size_t len;
 
-  l = snprintf(tmp, sizeof(tmp), fmt, src[0], src[1], src[2], src[3]);
-  if (l <= 0 || (size_t) l >= size) {
-    return UV_ENOSPC;
+  p = tmp;
+  for (i = 0; i < 4; i++) {
+    if (i != 0)
+      *p++ = '.';
+    octet = src[i];
+    if (octet >= 100)
+      *p++ = (char) ('0' + octet / 100);
+    if (octet >= 10)
+      *p++ = (char) ('0' + octet / 10 % 10);
+    *p++ = (char) ('0' + octet % 10);
   }
-  uv__strscpy(dst, tmp, size);
+  *p++ = '\0';
+  len = (size_t) (p - tmp);
+  if (len > size)
+    return UV_ENOSPC;
+  memcpy(dst, tmp, len);
   return 0;
 }
 
