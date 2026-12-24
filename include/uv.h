@@ -316,6 +316,11 @@ UV_EXTERN int uv_replace_allocator(uv_malloc_func malloc_func,
                                    uv_calloc_func calloc_func,
                                    uv_free_func free_func);
 
+typedef int (*uv_entropy_source_func)(void* buf, size_t buflen, void* arg);
+
+UV_EXTERN int uv_replace_entropy_source(uv_entropy_source_func source_func,
+                                        void* arg);
+
 UV_EXTERN uv_loop_t* uv_default_loop(void);
 UV_EXTERN int uv_loop_init(uv_loop_t* loop);
 UV_EXTERN int uv_loop_close(uv_loop_t* loop);
