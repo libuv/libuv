@@ -1347,6 +1347,9 @@ static int uv__getpwuid_r(uv_passwd_t *pwd, uid_t uid) {
   struct passwd pw;
   struct passwd* result;
   char* buf;
+  const char* pw_name;
+  const char* pw_dir;
+  const char* pw_shell;
   size_t bufsize;
   size_t name_size;
   size_t homedir_size;
@@ -1374,6 +1377,9 @@ static int uv__getpwuid_r(uv_passwd_t *pwd, uid_t uid) {
 
     if (r != ERANGE)
       break;
+
+    if (bufsize > SIZE_MAX / 2)
+      return UV_ENOMEM;
   }
 
   if (r != 0)
@@ -1383,9 +1389,12 @@ static int uv__getpwuid_r(uv_passwd_t *pwd, uid_t uid) {
     return UV_ENOENT;
 
   /* Allocate memory for the username, shell, and home directory */
-  name_size = strlen(pw.pw_name) + 1;
-  homedir_size = strlen(pw.pw_dir) + 1;
-  shell_size = strlen(pw.pw_shell) + 1;
+  pw_name = pw.pw_name != NULL ? pw.pw_name : "";
+  pw_dir = pw.pw_dir != NULL ? pw.pw_dir : "";
+  pw_shell = pw.pw_shell != NULL ? pw.pw_shell : "";
+  name_size = strlen(pw_name) + 1;
+  homedir_size = strlen(pw_dir) + 1;
+  shell_size = strlen(pw_shell) + 1;
   pwd->username = uv__malloc(name_size + homedir_size + shell_size);
 
   if (pwd->username == NULL) {
@@ -1394,15 +1403,15 @@ static int uv__getpwuid_r(uv_passwd_t *pwd, uid_t uid) {
   }
 
   /* Copy the username */
-  memcpy(pwd->username, pw.pw_name, name_size);
+  memcpy(pwd->username, pw_name, name_size);
 
   /* Copy the home directory */
   pwd->homedir = pwd->username + name_size;
-  memcpy(pwd->homedir, pw.pw_dir, homedir_size);
+  memcpy(pwd->homedir, pw_dir, homedir_size);
 
   /* Copy the shell */
   pwd->shell = pwd->homedir + homedir_size;
-  memcpy(pwd->shell, pw.pw_shell, shell_size);
+  memcpy(pwd->shell, pw_shell, shell_size);
 
   /* Copy the uid and gid */
   pwd->uid = pw.pw_uid;
