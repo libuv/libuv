@@ -1463,9 +1463,14 @@ int uv_kill(int pid, int signum) {
   if (pid == 0) {
     process_handle = GetCurrentProcess();
   } else {
-    process_handle = OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_INFORMATION | SYNCHRONIZE,
-                                 FALSE,
-                                 pid);
+    DWORD access = PROCESS_TERMINATE | PROCESS_QUERY_INFORMATION | SYNCHRONIZE;
+    process_handle = NULL;
+    /* The minidump that SIGQUIT writes also needs to read the target's
+     * memory. If we may not, still kill it, just without the dump. */
+    if (signum == SIGQUIT)
+      process_handle = OpenProcess(access | PROCESS_VM_READ, FALSE, pid);
+    if (process_handle == NULL)
+      process_handle = OpenProcess(access, FALSE, pid);
   }
 
   if (process_handle == NULL) {
