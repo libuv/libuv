@@ -735,6 +735,92 @@ static void assert_run_work(uv_loop_t* const loop) {
 }
 
 
+#if defined(__linux__)
+static void fs_event_fork_error_cb(uv_fs_event_t* handle,
+                                   const char* filename,
+                                   int events,
+                                   int status) {
+  (void) handle;
+  (void) filename;
+  (void) events;
+  (void) status;
+}
+
+static void fs_event_fork_error_close_cb(uv_handle_t* handle) {
+  free(handle);
+}
+#endif
+
+TEST_IMPL(fork_fs_events_child_error) {
+#if !defined(__linux__)
+  RETURN_SKIP("inotify is Linux-specific");
+#else
+  uv_loop_t* loop;
+  uv_fs_event_t* h1;
+  uv_fs_event_t* h2;
+  pid_t child_pid;
+  char buf[256];
+  size_t len;
+
+  loop = uv_default_loop();
+
+  remove("watch_file_err_1");
+  remove("watch_file_err_2");
+  create_file("watch_file_err_1");
+  create_file("watch_file_err_2");
+
+  h1 = calloc(1, sizeof(*h1));
+  h2 = calloc(1, sizeof(*h2));
+  ASSERT_NOT_NULL(h1);
+  ASSERT_NOT_NULL(h2);
+
+  ASSERT_OK(uv_fs_event_init(loop, h1));
+  ASSERT_OK(uv_fs_event_init(loop, h2));
+  ASSERT_OK(uv_fs_event_start(h1,
+                              fs_event_fork_error_cb,
+                              "watch_file_err_1",
+                              0));
+  ASSERT_OK(uv_fs_event_start(h2,
+                              fs_event_fork_error_cb,
+                              "watch_file_err_2",
+                              0));
+
+  /* Remove the first watched file so re-arming fails in the child. */
+  ASSERT_OK(remove("watch_file_err_1"));
+
+  child_pid = fork();
+  ASSERT_NE(child_pid, -1);
+
+  if (child_pid != 0) {
+    assert_wait_child(child_pid);
+    uv_close((uv_handle_t*) h1, fs_event_fork_error_close_cb);
+    uv_close((uv_handle_t*) h2, fs_event_fork_error_close_cb);
+    ASSERT_OK(uv_run(loop, UV_RUN_DEFAULT));
+    remove("watch_file_err_2");
+    MAKE_VALGRIND_HAPPY(loop);
+    return 0;
+  }
+
+  ASSERT_EQ(UV_ENOENT, uv_loop_fork(loop));
+  ASSERT_NULL(h1->path);
+  ASSERT_NULL(h2->path);
+  ASSERT_PTR_EQ(h2->watchers.next, &h2->watchers);
+
+  len = sizeof(buf);
+  ASSERT_EQ(UV_EINVAL, uv_fs_event_getpath(h1, buf, &len));
+  len = sizeof(buf);
+  ASSERT_EQ(UV_EINVAL, uv_fs_event_getpath(h2, buf, &len));
+
+  uv_close((uv_handle_t*) h1, fs_event_fork_error_close_cb);
+  uv_close((uv_handle_t*) h2, fs_event_fork_error_close_cb);
+  ASSERT_OK(uv_run(loop, UV_RUN_DEFAULT));
+
+  MAKE_VALGRIND_HAPPY(loop);
+  return 0;
+#endif
+}
+
+
 #ifndef __MVS__
 TEST_IMPL(fork_threadpool_queue_work_simple) {
   /* The threadpool works in a child process. */

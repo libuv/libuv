@@ -2625,6 +2625,7 @@ static int uv__inotify_fork(uv_loop_t* loop, struct watcher_list* root) {
     maybe_free_watcher_list(watcher_list, loop);
   }
 
+  err = 0;
   uv__queue_move(&tmp_watcher_list.watchers, &queue);
   while (!uv__queue_empty(&queue)) {
       q = uv__queue_head(&queue);
@@ -2632,13 +2633,12 @@ static int uv__inotify_fork(uv_loop_t* loop, struct watcher_list* root) {
       handle = uv__queue_data(q, uv_fs_event_t, watchers);
       tmp_path = handle->path;
       handle->path = NULL;
-      err = uv_fs_event_start(handle, handle->cb, tmp_path, 0);
+      if (err == 0)
+        err = uv_fs_event_start(handle, handle->cb, tmp_path, 0);
       uv__free(tmp_path);
-      if (err)
-        return err;
   }
 
-  return 0;
+  return err;
 }
 
 
