@@ -1807,6 +1807,70 @@ TEST_IMPL(fs_event_no_leak) {
 #endif
 }
 
+#ifdef __linux__
+static void* fs_event_failing_malloc(size_t size) {
+  return NULL;
+}
+
+static int count_inotify_watches(int fd) {
+  char path[64];
+  char line[256];
+  FILE* fp;
+  int count;
+
+  snprintf(path, sizeof(path), "/proc/self/fdinfo/%d", fd);
+  fp = fopen(path, "r");
+  ASSERT_NOT_NULL(fp);
+
+  count = 0;
+  while (fgets(line, sizeof(line), fp) != NULL)
+    if (strncmp(line, "inotify wd:", 11) == 0)
+      count++;
+
+  ASSERT_OK(fclose(fp));
+  return count;
+}
+#endif
+
+TEST_IMPL(fs_event_start_oom) {
+#ifndef __linux__
+  RETURN_SKIP("inotify is only available on Linux.");
+#else
+  uv_loop_t loop;
+  uv_fs_event_t anchor;
+  uv_fs_event_t watcher;
+
+  create_dir("watch_oom_dir");
+  create_file("watch_oom_file");
+  ASSERT_OK(uv_loop_init(&loop));
+  ASSERT_OK(uv_fs_event_init(&loop, &anchor));
+  ASSERT_OK(uv_fs_event_init(&loop, &watcher));
+  ASSERT_OK(uv_fs_event_start(&anchor, fail_cb, "watch_oom_dir", 0));
+  ASSERT_EQ(1, count_inotify_watches(loop.inotify_fd));
+
+  ASSERT_OK(uv_replace_allocator(fs_event_failing_malloc,
+                                 realloc,
+                                 calloc,
+                                 free));
+  ASSERT_EQ(UV_ENOMEM,
+            uv_fs_event_start(&watcher, fail_cb, "watch_oom_file", 0));
+  ASSERT_OK(uv_replace_allocator(malloc, realloc, calloc, free));
+
+  ASSERT_OK(uv_is_active((uv_handle_t*) &watcher));
+  ASSERT_EQ(1, count_inotify_watches(loop.inotify_fd));
+
+  uv_close((uv_handle_t*) &watcher, NULL);
+  uv_close((uv_handle_t*) &anchor, NULL);
+  ASSERT_OK(uv_run(&loop, UV_RUN_DEFAULT));
+  ASSERT_OK(uv_loop_close(&loop));
+
+  ASSERT_OK(delete_file("watch_oom_file"));
+  ASSERT_OK(delete_dir("watch_oom_dir"));
+  uv_library_shutdown();
+  return 0;
+#endif
+}
+
 TEST_IMPL(fs_event_getpath) {
 #if defined(NO_FS_EVENTS)
   RETURN_SKIP(NO_FS_EVENTS);
