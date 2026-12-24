@@ -38,6 +38,12 @@
 #else
 # include <limits.h>
 # include <unistd.h>
+# ifdef __APPLE__
+#  include <crt_externs.h>
+#  define environ (*_NSGetEnviron())
+# else
+extern char** environ;
+# endif
 # include <sys/wait.h>
 #endif
 
@@ -2855,6 +2861,46 @@ TEST_IMPL(spawn_posix_spawn_scratch_fd_collision) {
   ASSERT_OK(close(out_pipe[0]));
   ASSERT_EQ(n, 6);
   ASSERT_OK(strcmp(buf, "hello\n"));
+
+  MAKE_VALGRIND_HAPPY(uv_default_loop());
+  return 0;
+}
+
+
+static void exit_cb_zero(uv_process_t* process,
+                         int64_t exit_status,
+                         int term_signal) {
+  ASSERT_EQ(0, exit_status);
+  ASSERT_EQ(0, term_signal);
+  exit_cb_called++;
+  uv_close((uv_handle_t*) process, close_cb);
+}
+
+TEST_IMPL(spawn_null_environ) {
+  char** saved_environ;
+  char* spawn_args[2];
+  int r;
+
+  if (access("/bin/true", X_OK) != 0 && access("/usr/bin/true", X_OK) != 0)
+    RETURN_SKIP("true binary not found in _PATH_DEFPATH");
+
+  memset(&options, 0, sizeof(options));
+  spawn_args[0] = "true";
+  spawn_args[1] = NULL;
+  options.file = "true";
+  options.args = spawn_args;
+  options.env = NULL;
+  options.exit_cb = exit_cb_zero;
+
+  saved_environ = environ;
+  environ = NULL;
+  r = uv_spawn(uv_default_loop(), &process, &options);
+  environ = saved_environ;
+
+  ASSERT_OK(r);
+  ASSERT_OK(uv_run(uv_default_loop(), UV_RUN_DEFAULT));
+  ASSERT_EQ(1, exit_cb_called);
+  ASSERT_EQ(1, close_cb_called);
 
   MAKE_VALGRIND_HAPPY(uv_default_loop());
   return 0;
