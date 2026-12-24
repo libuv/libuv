@@ -579,6 +579,95 @@ TEST_IMPL(tty_pty) {
   return 0;
 }
 
+#if !defined(_AIX)        && \
+    !defined(__ANDROID__) && \
+    !defined(__MVS__)     && \
+    !defined(__sun)       && \
+    !defined(_WIN32)
+static char tty_pty_mode_change_buf[64];
+static ssize_t tty_pty_mode_change_nread;
+
+static void tty_pty_mode_change_alloc_cb(uv_handle_t* handle,
+                                         size_t suggested_size,
+                                         uv_buf_t* buf) {
+  *buf = uv_buf_init(tty_pty_mode_change_buf,
+                     sizeof(tty_pty_mode_change_buf));
+}
+
+static void tty_pty_mode_change_read_cb(uv_stream_t* stream,
+                                        ssize_t nread,
+                                        const uv_buf_t* buf) {
+  if (nread == 0)
+    return;
+  ASSERT_GT(nread, 0);
+  tty_pty_mode_change_nread += nread;
+  ASSERT_OK(uv_read_stop(stream));
+}
+
+#endif
+
+/* Input that is queued while the tty is in canonical mode (a partial line)
+ * becomes readable when the tty is switched to raw mode. A reader that is
+ * already active must see it without any further input arriving.
+ */
+TEST_IMPL(tty_pty_mode_change) {
+#if defined(__sun)
+  /* TODO: The ldterm STREAMS module appears to keep the partial line in a
+   * private buffer when ICANON is cleared, until more input arrives. Setting
+   * PENDIN in c_lflag in uv_tty_set_mode() when leaving normal mode appears
+   * that it should make ldterm reprocess it and fix this.
+   */
+  RETURN_SKIP("Partial line is not readable after mode change on Solaris.");
+#elif !defined(_AIX)        && \
+      !defined(__ANDROID__) && \
+      !defined(__MVS__)     && \
+      !defined(_WIN32)
+  int master_fd, slave_fd, i, r;
+  uv_loop_t loop;
+  uv_tty_t slave_tty;
+
+  if (openpty(&master_fd, &slave_fd, NULL, NULL, NULL))
+    RETURN_SKIP("No pty available, skipping.");
+
+  ASSERT_OK(uv_loop_init(&loop));
+  ASSERT_OK(uv_tty_init(&loop, &slave_tty, slave_fd, 1));
+#if defined(__APPLE__)
+  /* The bug this tests for is in the kqueue path, not the select() fallback. */
+  ASSERT_NULL(slave_tty.select);
+#endif
+  ASSERT_OK(uv_tty_set_mode(&slave_tty, UV_TTY_MODE_NORMAL));
+  ASSERT_OK(uv_read_start((uv_stream_t*) &slave_tty,
+                          tty_pty_mode_change_alloc_cb,
+                          tty_pty_mode_change_read_cb));
+
+  /* A partial line is not readable in canonical mode. */
+  do
+    r = write(master_fd, "1+1", 3);
+  while (r == -1 && errno == EINTR);
+  ASSERT_EQ(3, r);
+  for (i = 0; i < 5; i++) {
+    uv_run(&loop, UV_RUN_NOWAIT);
+    uv_sleep(10);
+  }
+  ASSERT_OK(tty_pty_mode_change_nread);
+
+  /* Switching to raw mode makes it readable. */
+  ASSERT_OK(uv_tty_set_mode(&slave_tty, UV_TTY_MODE_RAW));
+  ASSERT_OK(uv_run(&loop, UV_RUN_DEFAULT));
+  ASSERT_EQ(3, tty_pty_mode_change_nread);
+  ASSERT_MEM_EQ("1+1", tty_pty_mode_change_buf, 3);
+
+  ASSERT_OK(uv_tty_set_mode(&slave_tty, UV_TTY_MODE_NORMAL));
+  uv_close((uv_handle_t*) &slave_tty, NULL);
+  ASSERT_OK(uv_run(&loop, UV_RUN_DEFAULT));
+  ASSERT_OK(close(slave_fd));
+  ASSERT_OK(close(master_fd));
+
+  MAKE_VALGRIND_HAPPY(&loop);
+#endif
+  return 0;
+}
+
 #if !defined(__ANDROID__) && !defined(_WIN32)
 static int tty_pty_partial_read_count;
 
