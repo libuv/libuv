@@ -81,6 +81,18 @@ API
         typically between 92 and 108 bytes, unless the ``UV_PIPE_NO_TRUNCATE``
         flag is specified, in which case an ``UV_EINVAL`` error is returned.
 
+    .. note::
+        Returns ``UV_EADDRINUSE`` while another server is listening on the
+        name. Connections a server has already accepted do not keep the name
+        in use once its listening handle is closed, so a successor can bind
+        it while they are still being served. On Windows this is checked by
+        looking for a pipe instance waiting for a client, so a server whose
+        pending instances are all connected but not yet accepted with
+        :c:func:`uv_accept` may go unnoticed.
+
+    .. versionchanged:: 1.54.0 on Windows, connections left by a closed
+        listener no longer cause ``UV_EADDRINUSE``.
+
 .. c:function:: void uv_pipe_connect(uv_connect_t* req, uv_pipe_t* handle, const char* name, uv_connect_cb cb)
 
     Connect to the Unix domain socket or the Windows named pipe.
