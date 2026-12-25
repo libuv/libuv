@@ -706,6 +706,7 @@ if(LIBUV_BUILD_TESTS)
        test/test-tcp-connect-timeout.c
        test/test-tcp-connect6-error.c
        test/test-tcp-create-socket-early.c
+       test/test-tcp-emulate-iocp.c
        test/test-tcp-flags.c
        test/test-tcp-oob.c
        test/test-tcp-open.c
@@ -769,7 +770,8 @@ if(LIBUV_BUILD_TESTS)
        test/test-uname.c
        test/test-walk-handles.c
        test/test-watcher-cross-stop.c
-       test/test-watcher-restart.c)
+       test/test-watcher-restart.c
+       test/test-win-tp-shutdown.c)
 
   add_executable(uv_run_tests ${uv_test_sources} uv_win_longpath.manifest)
   target_compile_definitions(uv_run_tests

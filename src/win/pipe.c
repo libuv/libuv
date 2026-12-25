@@ -676,9 +676,7 @@ void uv__pipe_shutdown(uv_loop_t* loop, uv_pipe_t* handle, uv_shutdown_t *req) {
   }
 
   /* Run FlushFileBuffers in the thread pool. */
-  result = QueueUserWorkItem(pipe_shutdown_thread_proc,
-                             req,
-                             WT_EXECUTELONGFUNCTION);
+  result = uv__win_work_submit(pipe_shutdown_thread_proc, req);
   if (!result) {
     SET_REQ_ERROR(req, GetLastError());
     handle->flags |= UV_HANDLE_WRITABLE; /* Questionable. */
@@ -719,7 +717,10 @@ void uv__pipe_endgame(uv_loop_t* loop, uv_pipe_t* handle) {
     }
     handle->pipe.conn.ipc_xfer_queue_length = 0;
 
-    assert(handle->read_req.wait_handle == INVALID_HANDLE_VALUE);
+    if (handle->read_req.wait_handle != INVALID_HANDLE_VALUE) {
+      uv__wait_packet_close(handle->read_req.wait_handle);
+      handle->read_req.wait_handle = INVALID_HANDLE_VALUE;
+    }
     if (handle->read_req.event_handle != NULL) {
       CloseHandle(handle->read_req.event_handle);
       handle->read_req.event_handle = NULL;
@@ -998,9 +999,7 @@ int uv_pipe_connect2(uv_connect_t* req,
       memcpy(req->u.connect.name, handle->name, nameSize);
 
       /* Wait for the server to make a pipe instance available. */
-      if (!QueueUserWorkItem(&pipe_connect_thread_proc,
-                             req,
-                             WT_EXECUTELONGFUNCTION)) {
+      if (!uv__win_work_submit(&pipe_connect_thread_proc, req)) {
         uv__free(req->u.connect.name);
         req->u.connect.name = NULL;
         err = GetLastError();
@@ -1566,44 +1565,6 @@ done:
 }
 
 
-static void CALLBACK post_completion_read_wait(void* context, BOOLEAN timed_out) {
-  uv_read_t* req;
-  uv_tcp_t* handle;
-
-  req = (uv_read_t*) context;
-  assert(req != NULL);
-  handle = (uv_tcp_t*)req->data;
-  assert(handle != NULL);
-  assert(!timed_out);
-
-  if (!PostQueuedCompletionStatus(handle->loop->iocp,
-                                  req->u.io.overlapped.InternalHigh,
-                                  0,
-                                  &req->u.io.overlapped)) {
-    uv_fatal_error(GetLastError(), "PostQueuedCompletionStatus");
-  }
-}
-
-
-static void CALLBACK post_completion_write_wait(void* context, BOOLEAN timed_out) {
-  uv_write_t* req;
-  uv_tcp_t* handle;
-
-  req = (uv_write_t*) context;
-  assert(req != NULL);
-  handle = (uv_tcp_t*)req->handle;
-  assert(handle != NULL);
-  assert(!timed_out);
-
-  if (!PostQueuedCompletionStatus(handle->loop->iocp,
-                                  req->u.io.overlapped.InternalHigh,
-                                  0,
-                                  &req->u.io.overlapped)) {
-    uv_fatal_error(GetLastError(), "PostQueuedCompletionStatus");
-  }
-}
-
-
 static void uv__pipe_queue_read(uv_loop_t* loop, uv_pipe_t* handle) {
   uv_read_t* req;
   int result;
@@ -1618,9 +1579,7 @@ static void uv__pipe_queue_read(uv_loop_t* loop, uv_pipe_t* handle) {
   if (handle->flags & UV_HANDLE_NON_OVERLAPPED_PIPE) {
     assert(handle->pipe.conn.readfile_thread_handle == INVALID_HANDLE_VALUE);
     handle->pipe.conn.readfile_thread_handle = NULL; /* Reset cancellation. */
-    if (!QueueUserWorkItem(&uv_pipe_zero_readfile_thread_proc,
-                           req,
-                           WT_EXECUTELONGFUNCTION)) {
+    if (!uv__win_work_submit(&uv_pipe_zero_readfile_thread_proc, req)) {
       goto error;
     }
   } else {
@@ -1642,12 +1601,10 @@ static void uv__pipe_queue_read(uv_loop_t* loop, uv_pipe_t* handle) {
     } else if (!UV_SUCCEEDED_WITH_IOCP(result)) {
       goto error;
     } else if (handle->flags & UV_HANDLE_EMULATE_IOCP) {
-      assert(req->wait_handle == INVALID_HANDLE_VALUE);
-      if (!RegisterWaitForSingleObject(&req->wait_handle,
-          req->event_handle, post_completion_read_wait, (void*) req,
-          INFINITE, WT_EXECUTEINWAITTHREAD | WT_EXECUTEONLYONCE)) {
-        goto error;
-      }
+      if (req->wait_handle == INVALID_HANDLE_VALUE)
+        req->wait_handle = uv__wait_packet_create();
+      uv__wait_packet_arm(loop, req->wait_handle, req->event_handle,
+                          (uv_req_t*) req);
     }
   }
 
@@ -1715,10 +1672,8 @@ static void uv__queue_non_overlapped_write(uv_pipe_t* handle) {
     assert(handle->pipe.conn.writefile_thread_handle == INVALID_HANDLE_VALUE);
     handle->pipe.conn.non_overlapped_write_active = req;
     handle->pipe.conn.writefile_thread_handle = NULL; /* Reset cancellation. */
-    if (!QueueUserWorkItem(&uv_pipe_writefile_thread_proc,
-                           req,
-                           WT_EXECUTELONGFUNCTION)) {
-      uv_fatal_error(GetLastError(), "QueueUserWorkItem");
+    if (!uv__win_work_submit(&uv_pipe_writefile_thread_proc, req)) {
+      uv_fatal_error(GetLastError(), "uv__win_work_submit");
     }
   }
 }
@@ -1911,11 +1866,9 @@ static int uv__pipe_write_data(uv_loop_t* loop,
     } else if (!UV_SUCCEEDED_WITH_IOCP(result)) {
       return GetLastError();
     } else if (handle->flags & UV_HANDLE_EMULATE_IOCP) {
-      if (!RegisterWaitForSingleObject(&req->wait_handle,
-          req->event_handle, post_completion_write_wait, (void*) req,
-          INFINITE, WT_EXECUTEINWAITTHREAD | WT_EXECUTEONLYONCE)) {
-        return GetLastError();
-      }
+      req->wait_handle = uv__wait_packet_create();
+      uv__wait_packet_arm(loop, req->wait_handle, req->event_handle,
+                          (uv_req_t*) req);
     }
   }
 
@@ -2329,10 +2282,8 @@ void uv__process_pipe_read_req(uv_loop_t* loop,
   DECREASE_PENDING_REQ_COUNT(handle);
   eof_timer_stop(handle);
 
-  if (handle->read_req.wait_handle != INVALID_HANDLE_VALUE) {
-    UnregisterWait(handle->read_req.wait_handle);
-    handle->read_req.wait_handle = INVALID_HANDLE_VALUE;
-  }
+  /* The wait packet (if any) has fired. It is re-armed by the next read and
+   * closed in uv__pipe_endgame. */
 
   /* At this point, we're done with bookkeeping. If the user has stopped
    * reading the pipe in the meantime, there is nothing left to do, since there
@@ -2393,7 +2344,7 @@ void uv__process_pipe_write_req(uv_loop_t* loop, uv_pipe_t* handle,
   UNREGISTER_HANDLE_REQ(loop, handle);
 
   if (req->wait_handle != INVALID_HANDLE_VALUE) {
-    UnregisterWait(req->wait_handle);
+    uv__wait_packet_close(req->wait_handle);
     req->wait_handle = INVALID_HANDLE_VALUE;
   }
   if (req->event_handle) {

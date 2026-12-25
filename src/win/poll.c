@@ -321,9 +321,7 @@ static void uv__slow_poll_submit_poll_req(uv_loop_t* loop, uv_poll_t* handle) {
     return;
   }
 
-  if (!QueueUserWorkItem(uv__slow_poll_thread_proc,
-                         (void*) req,
-                         WT_EXECUTELONGFUNCTION)) {
+  if (!uv__win_work_submit(uv__slow_poll_thread_proc, (void*) req)) {
     /* Make this req pending, reporting an error. */
     SET_REQ_ERROR(req, GetLastError());
     uv__insert_pending_req(loop, req);

@@ -279,6 +279,25 @@ int uv__random_winrandom(void* buf, size_t buflen);
 
 
 /*
+ * Wait completion packets: post a req to the loop's IOCP when a handle is
+ * signaled, without a threadpool wait (cf. RegisterWaitForSingleObject).
+ */
+HANDLE uv__wait_packet_create(void);
+void uv__wait_packet_arm(uv_loop_t* loop,
+                         HANDLE packet,
+                         HANDLE target,
+                         uv_req_t* req);
+int uv__wait_packet_cancel(HANDLE packet);
+void uv__wait_packet_close(HANDLE packet);
+
+/*
+ * Managed Windows threadpool work items backed by a cleanup group so
+ * uv_library_shutdown() can wait for all callbacks to return.
+ */
+int uv__win_work_submit(LPTHREAD_START_ROUTINE fn, void* arg);
+
+
+/*
  * Process stdio handles.
  */
 int uv__stdio_create(uv_loop_t* loop,
