@@ -108,9 +108,9 @@ TEST_IMPL(tcp_keepalive_invalid) {
 
   /* Disabling ignores zero arguments and clears SO_KEEPALIVE. */
   ASSERT_OK(uv_tcp_keepalive_ex(&handle, 1, 60, 10, 5));
-  ASSERT_EQ(1, get_so_keepalive(&handle));
+  ASSERT_NE(0, get_so_keepalive(&handle));
   ASSERT_EQ(UV_EINVAL, uv_tcp_keepalive_ex(&handle, 1, 0, 10, 10));
-  ASSERT_EQ(1, get_so_keepalive(&handle));
+  ASSERT_NE(0, get_so_keepalive(&handle));
   ASSERT_OK(uv_tcp_keepalive_ex(&handle, 0, 0, 0, 0));
   ASSERT_EQ(0, get_so_keepalive(&handle));
 
