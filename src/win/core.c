@@ -233,6 +233,9 @@ static void uv__init(void) {
 }
 
 
+static void uv__win_tp_cleanup(void);
+
+
 void uv__once_cleanup(void) {
   uv_once_t reset = UV_ONCE_INIT;
   BOOL pending;
@@ -249,6 +252,7 @@ void uv__once_cleanup(void) {
 
   /* Bring down anything with a thread behind it before releasing the objects
    * those threads use. */
+  uv__win_tp_cleanup();
   uv__console_cleanup();
   uv__detect_system_wakeup_cleanup();
   uv__fs_cleanup();
@@ -432,6 +436,144 @@ int uv__wait_packet_cancel(HANDLE packet) {
 
 void uv__wait_packet_close(HANDLE packet) {
   CloseHandle(packet);
+}
+
+
+typedef struct uv__win_work_s uv__win_work_t;
+struct uv__win_work_s {
+  PTP_WORK work;
+  LPTHREAD_START_ROUTINE fn;
+  void* arg;
+  uv__win_work_t* next_all;
+  uv__win_work_t* next_free;
+};
+
+static SRWLOCK uv__win_tp_lock = SRWLOCK_INIT;
+static TP_CALLBACK_ENVIRON uv__win_tp_env;
+static PTP_CLEANUP_GROUP uv__win_tp_cleanup_group;
+static uv__win_work_t* uv__win_tp_all;
+static uv__win_work_t* uv__win_tp_freelist;
+static int uv__win_tp_initialized;
+
+
+static VOID CALLBACK uv__win_work_cb(PTP_CALLBACK_INSTANCE instance,
+                                     PVOID context,
+                                     PTP_WORK work) {
+  uv__win_work_t* w = (uv__win_work_t*) context;
+  LPTHREAD_START_ROUTINE fn = w->fn;
+  void* arg = w->arg;
+
+  (void) instance;
+  (void) work;
+
+  fn(arg);
+
+  AcquireSRWLockExclusive(&uv__win_tp_lock);
+  w->next_free = uv__win_tp_freelist;
+  uv__win_tp_freelist = w;
+  ReleaseSRWLockExclusive(&uv__win_tp_lock);
+}
+
+
+/* Drop-in replacement for QueueUserWorkItem(..., WT_EXECUTELONGFUNCTION)
+ * backed by a shared TP_CLEANUP_GROUP so uv_library_shutdown() can wait for
+ * every callback to return before the DLL is unloaded. Completed PTP_WORK
+ * wrappers are pooled on a freelist so peak memory stays bounded by concurrent
+ * in-flight requests. */
+int uv__win_work_submit(LPTHREAD_START_ROUTINE fn, void* arg) {
+  uv__win_work_t* w;
+  DWORD err;
+
+  AcquireSRWLockExclusive(&uv__win_tp_lock);
+
+  if (!uv__win_tp_initialized) {
+    PTP_CLEANUP_GROUP group;
+
+    InitializeThreadpoolEnvironment(&uv__win_tp_env);
+    group = CreateThreadpoolCleanupGroup();
+    if (group == NULL) {
+      err = GetLastError();
+      DestroyThreadpoolEnvironment(&uv__win_tp_env);
+      ReleaseSRWLockExclusive(&uv__win_tp_lock);
+      SetLastError(err);
+      return 0;
+    }
+
+    SetThreadpoolCallbackCleanupGroup(&uv__win_tp_env, group, NULL);
+    SetThreadpoolCallbackRunsLong(&uv__win_tp_env);
+    uv__win_tp_cleanup_group = group;
+    uv__win_tp_initialized = 1;
+  }
+
+  w = uv__win_tp_freelist;
+  if (w != NULL) {
+    uv__win_tp_freelist = w->next_free;
+    w->next_free = NULL;
+  } else {
+    w = (uv__win_work_t*) uv__malloc(sizeof(*w));
+    if (w == NULL) {
+      ReleaseSRWLockExclusive(&uv__win_tp_lock);
+      SetLastError(ERROR_OUTOFMEMORY);
+      return 0;
+    }
+
+    w->work = CreateThreadpoolWork(uv__win_work_cb, w, &uv__win_tp_env);
+    if (w->work == NULL) {
+      err = GetLastError();
+      uv__free(w);
+      ReleaseSRWLockExclusive(&uv__win_tp_lock);
+      SetLastError(err);
+      return 0;
+    }
+
+    w->next_all = uv__win_tp_all;
+    uv__win_tp_all = w;
+    w->next_free = NULL;
+  }
+
+  w->fn = fn;
+  w->arg = arg;
+  ReleaseSRWLockExclusive(&uv__win_tp_lock);
+
+  SubmitThreadpoolWork(w->work);
+  return 1;
+}
+
+
+static void uv__win_tp_cleanup(void) {
+  PTP_CLEANUP_GROUP group;
+  uv__win_work_t* w;
+  uv__win_work_t* next;
+
+  AcquireSRWLockExclusive(&uv__win_tp_lock);
+  group = uv__win_tp_cleanup_group;
+  uv__win_tp_cleanup_group = NULL;
+  uv__win_tp_initialized = 0;
+  uv__win_tp_freelist = NULL;
+  w = uv__win_tp_all;
+  uv__win_tp_all = NULL;
+  ReleaseSRWLockExclusive(&uv__win_tp_lock);
+
+  if (group == NULL)
+    return;
+
+  /* Cancel unstarted work and wait for every running callback to return out
+   * of libuv code. This also releases all PTP_WORK members of the group. */
+  CloseThreadpoolCleanupGroupMembers(group, TRUE, NULL);
+  CloseThreadpoolCleanupGroup(group);
+  DestroyThreadpoolEnvironment(&uv__win_tp_env);
+
+  /* A callback finishing during CloseThreadpoolCleanupGroupMembers may have
+   * pushed itself onto uv__win_tp_freelist; clear it before freeing nodes. */
+  AcquireSRWLockExclusive(&uv__win_tp_lock);
+  uv__win_tp_freelist = NULL;
+  ReleaseSRWLockExclusive(&uv__win_tp_lock);
+
+  while (w != NULL) {
+    next = w->next_all;
+    uv__free(w);
+    w = next;
+  }
 }
 
 

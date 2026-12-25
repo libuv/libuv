@@ -676,9 +676,7 @@ void uv__pipe_shutdown(uv_loop_t* loop, uv_pipe_t* handle, uv_shutdown_t *req) {
   }
 
   /* Run FlushFileBuffers in the thread pool. */
-  result = QueueUserWorkItem(pipe_shutdown_thread_proc,
-                             req,
-                             WT_EXECUTELONGFUNCTION);
+  result = uv__win_work_submit(pipe_shutdown_thread_proc, req);
   if (!result) {
     SET_REQ_ERROR(req, GetLastError());
     handle->flags |= UV_HANDLE_WRITABLE; /* Questionable. */
@@ -1001,9 +999,7 @@ int uv_pipe_connect2(uv_connect_t* req,
       memcpy(req->u.connect.name, handle->name, nameSize);
 
       /* Wait for the server to make a pipe instance available. */
-      if (!QueueUserWorkItem(&pipe_connect_thread_proc,
-                             req,
-                             WT_EXECUTELONGFUNCTION)) {
+      if (!uv__win_work_submit(&pipe_connect_thread_proc, req)) {
         uv__free(req->u.connect.name);
         req->u.connect.name = NULL;
         err = GetLastError();
@@ -1583,9 +1579,7 @@ static void uv__pipe_queue_read(uv_loop_t* loop, uv_pipe_t* handle) {
   if (handle->flags & UV_HANDLE_NON_OVERLAPPED_PIPE) {
     assert(handle->pipe.conn.readfile_thread_handle == INVALID_HANDLE_VALUE);
     handle->pipe.conn.readfile_thread_handle = NULL; /* Reset cancellation. */
-    if (!QueueUserWorkItem(&uv_pipe_zero_readfile_thread_proc,
-                           req,
-                           WT_EXECUTELONGFUNCTION)) {
+    if (!uv__win_work_submit(&uv_pipe_zero_readfile_thread_proc, req)) {
       goto error;
     }
   } else {
@@ -1678,10 +1672,8 @@ static void uv__queue_non_overlapped_write(uv_pipe_t* handle) {
     assert(handle->pipe.conn.writefile_thread_handle == INVALID_HANDLE_VALUE);
     handle->pipe.conn.non_overlapped_write_active = req;
     handle->pipe.conn.writefile_thread_handle = NULL; /* Reset cancellation. */
-    if (!QueueUserWorkItem(&uv_pipe_writefile_thread_proc,
-                           req,
-                           WT_EXECUTELONGFUNCTION)) {
-      uv_fatal_error(GetLastError(), "QueueUserWorkItem");
+    if (!uv__win_work_submit(&uv_pipe_writefile_thread_proc, req)) {
+      uv_fatal_error(GetLastError(), "uv__win_work_submit");
     }
   }
 }

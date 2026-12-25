@@ -290,6 +290,12 @@ void uv__wait_packet_arm(uv_loop_t* loop,
 int uv__wait_packet_cancel(HANDLE packet);
 void uv__wait_packet_close(HANDLE packet);
 
+/*
+ * Managed Windows threadpool work items backed by a cleanup group so
+ * uv_library_shutdown() can wait for all callbacks to return.
+ */
+int uv__win_work_submit(LPTHREAD_START_ROUTINE fn, void* arg);
+
 
 /*
  * Process stdio handles.
