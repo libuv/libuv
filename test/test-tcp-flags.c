@@ -72,3 +72,52 @@ TEST_IMPL(tcp_flags) {
   MAKE_VALGRIND_HAPPY(loop);
   return 0;
 }
+
+
+#ifndef _WIN32
+static int get_so_keepalive(uv_tcp_t* handle) {
+  uv_os_fd_t fd;
+  int enabled;
+  socklen_t len;
+
+  ASSERT_OK(uv_fileno((uv_handle_t*) handle, &fd));
+  enabled = -1;
+  len = sizeof(enabled);
+  ASSERT_OK(getsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &enabled, &len));
+  return enabled;
+}
+
+
+TEST_IMPL(tcp_keepalive_invalid) {
+  uv_loop_t* loop;
+  uv_tcp_t handle;
+
+  loop = uv_default_loop();
+  ASSERT_OK(uv_tcp_init_ex(loop, &handle, AF_INET));
+
+  /* Invalid calls must not enable SO_KEEPALIVE before returning UV_EINVAL. */
+  ASSERT_EQ(0, get_so_keepalive(&handle));
+  ASSERT_EQ(UV_EINVAL, uv_tcp_keepalive(&handle, 1, 0));
+  ASSERT_EQ(0, get_so_keepalive(&handle));
+  ASSERT_EQ(UV_EINVAL, uv_tcp_keepalive_ex(&handle, 1, 0, 10, 10));
+  ASSERT_EQ(0, get_so_keepalive(&handle));
+  ASSERT_EQ(UV_EINVAL, uv_tcp_keepalive_ex(&handle, 1, 10, 0, 10));
+  ASSERT_EQ(0, get_so_keepalive(&handle));
+  ASSERT_EQ(UV_EINVAL, uv_tcp_keepalive_ex(&handle, 1, 10, 10, 0));
+  ASSERT_EQ(0, get_so_keepalive(&handle));
+
+  /* Disabling ignores zero arguments and clears SO_KEEPALIVE. */
+  ASSERT_OK(uv_tcp_keepalive_ex(&handle, 1, 60, 10, 5));
+  ASSERT_NE(0, get_so_keepalive(&handle));
+  ASSERT_EQ(UV_EINVAL, uv_tcp_keepalive_ex(&handle, 1, 0, 10, 10));
+  ASSERT_NE(0, get_so_keepalive(&handle));
+  ASSERT_OK(uv_tcp_keepalive_ex(&handle, 0, 0, 0, 0));
+  ASSERT_EQ(0, get_so_keepalive(&handle));
+
+  uv_close((uv_handle_t*) &handle, NULL);
+  ASSERT_OK(uv_run(loop, UV_RUN_DEFAULT));
+
+  MAKE_VALGRIND_HAPPY(loop);
+  return 0;
+}
+#endif
