@@ -132,6 +132,57 @@ static void uv__process_init(uv_loop_t* loop, uv_process_t* handle) {
 
 /*
  * Helper function for search_path
+ *
+ * Returns the \\?\ form of a path, or NULL when it has none. Windows takes such
+ * paths literally, so the path is made absolute and normalized first.
+ */
+static WCHAR* search_path_to_long_path(const WCHAR* path) {
+  static const WCHAR prefix[] = L"\\\\?\\";
+  static const WCHAR unc_prefix[] = L"\\\\?\\UNC\\";
+  const WCHAR* use_prefix;
+  WCHAR *full, *full_start, *result;
+  size_t result_len;
+  DWORD full_len, r;
+
+  full_len = GetFullPathNameW(path, 0, NULL, NULL);
+  if (full_len == 0)
+    return NULL;
+
+  full = (WCHAR*) uv__malloc(full_len * sizeof(WCHAR));
+  if (full == NULL)
+    return NULL;
+
+  result = NULL;
+  r = GetFullPathNameW(path, full_len, full, NULL);
+  if (r == 0 || r >= full_len)
+    goto done;
+
+  if (wcsncmp(full, L"\\\\", 2) != 0) {
+    use_prefix = prefix;
+    full_start = full;
+  } else if (wcsncmp(full + 2, L"?\\", 2) == 0 ||
+             wcsncmp(full + 2, L".\\", 2) == 0) {
+    /* It's a device path already */
+    goto done;
+  } else {
+    /* \\server\share becomes \\?\UNC\server\share */
+    use_prefix = unc_prefix;
+    full_start = full + 2;
+  }
+
+  result_len = wcslen(use_prefix) + wcslen(full_start) + 1;
+  result = (WCHAR*) uv__malloc(result_len * sizeof(WCHAR));
+  if (result != NULL)
+    _snwprintf(result, result_len, L"%s%s", use_prefix, full_start);
+
+done:
+  uv__free(full);
+  return result;
+}
+
+
+/*
+ * Helper function for search_path
  */
 static WCHAR* search_path_join_test(const WCHAR* dir,
                                     size_t dir_len,
@@ -141,7 +192,7 @@ static WCHAR* search_path_join_test(const WCHAR* dir,
                                     size_t ext_len,
                                     const WCHAR* cwd,
                                     size_t cwd_len) {
-  WCHAR *result, *result_pos;
+  WCHAR *result, *result_pos, *long_path;
   DWORD attrs;
   if (dir_len > 2 &&
       ((dir[0] == L'\\' || dir[0] == L'/') &&
@@ -214,6 +265,18 @@ static WCHAR* search_path_join_test(const WCHAR* dir,
   result_pos[0] = L'\0';
 
   attrs = GetFileAttributesW(result);
+
+  if (attrs == INVALID_FILE_ATTRIBUTES && result_pos - result >= MAX_PATH) {
+    /* Unless the host process is longPathAware, a path this long is only found
+     * in its \\?\ form.
+     */
+    long_path = search_path_to_long_path(result);
+    if (long_path != NULL) {
+      uv__free(result);
+      result = long_path;
+      attrs = GetFileAttributesW(result);
+    }
+  }
 
   if (attrs != INVALID_FILE_ATTRIBUTES &&
       !(attrs & FILE_ATTRIBUTE_DIRECTORY)) {
