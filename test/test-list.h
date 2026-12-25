@@ -204,6 +204,9 @@ TEST_DECLARE   (udp_mmsg_namelen_zero)
 #endif
 TEST_DECLARE   (udp_mmsg_single_drain_cb)
 TEST_DECLARE   (udp_mmsg_small_buf)
+#ifndef _WIN32
+TEST_DECLARE   (udp_multicast_invalid_args)
+#endif
 TEST_DECLARE   (udp_multicast_join)
 TEST_DECLARE   (udp_multicast_join6)
 TEST_DECLARE   (udp_multicast_ttl)
@@ -929,6 +932,9 @@ TASK_LIST_START
   TEST_ENTRY  (udp_mmsg_small_buf)
   TEST_ENTRY  (udp_multicast_interface)
   TEST_ENTRY  (udp_multicast_interface6)
+#ifndef _WIN32
+  TEST_ENTRY  (udp_multicast_invalid_args)
+#endif
   TEST_ENTRY  (udp_multicast_join)
   TEST_ENTRY  (udp_multicast_join6)
   TEST_ENTRY  (udp_multicast_ttl)
