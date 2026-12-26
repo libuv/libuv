@@ -122,13 +122,14 @@ TEST_IMPL(poll_slow_req_error) {
   ASSERT_OK(r);
 
   /* Force slow poll mode and simulate poll_req_1 being in flight so
-   * uv_poll_start() submits poll_req_2. */
+   * uv_poll_start() submits poll_req_2. Use INVALID_SOCKET instead of a
+   * closed socket so select() returns WSAENOTSOCK without triggering
+   * STATUS_INVALID_HANDLE under strict handle checks. */
   handle.flags |= UV_HANDLE_POLL_SLOW;
+  handle.socket = INVALID_SOCKET;
   handle.poll_req_1.u.io.overlapped.Internal = 0;
   handle.submitted_events_1 = UV_READABLE;
   handle.poll_req_2.u.io.overlapped.Internal = 0;
-
-  closesocket(sock);
 
   r = uv_poll_start(&handle, UV_WRITABLE, poll_slow_error_cb);
   ASSERT_OK(r);
@@ -144,6 +145,7 @@ TEST_IMPL(poll_slow_req_error) {
   uv_run(uv_default_loop(), UV_RUN_DEFAULT);
 
   ASSERT_EQ(close_cb_called, 1);
+  closesocket(sock);
 
   MAKE_VALGRIND_HAPPY(uv_default_loop());
   return 0;
