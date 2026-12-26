@@ -1740,14 +1740,30 @@ err:
 int uv_uptime(double* uptime) {
   struct timespec now;
   char buf[128];
+  const char* p;
+  double value;
+  double scale;
 
   /* Consult /proc/uptime when present (common case), or fall back to
    * clock_gettime. Why not always clock_gettime? It doesn't always return the
    * right result under OpenVZ and possibly other containerized environments.
    */
-  if (0 == uv__slurp("/proc/uptime", buf, sizeof(buf)))
-    if (1 == sscanf(buf, "%lf", uptime))
+  if (0 == uv__slurp("/proc/uptime", buf, sizeof(buf))) {
+    /* The kernel always uses a decimal point, regardless of LC_NUMERIC. */
+    value = 0;
+    for (p = buf; *p >= '0' && *p <= '9'; p++)
+      value = value * 10 + (*p - '0');
+
+    if (p != buf && *p == '.' && p[1] >= '0' && p[1] <= '9') {
+      scale = 1;
+      for (p++; *p >= '0' && *p <= '9'; p++) {
+        value = value * 10 + (*p - '0');
+        scale *= 10;
+      }
+      *uptime = value / scale;
       return 0;
+    }
+  }
 
   if (clock_gettime(CLOCK_BOOTTIME, &now))
     return UV__ERR(errno);
