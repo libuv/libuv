@@ -21,6 +21,7 @@
 
 #include "uv.h"
 #include "task.h"
+#include <locale.h>
 #include <string.h>
 
 
@@ -259,3 +260,34 @@ TEST_IMPL(platform_output) {
 
   return 0;
 }
+
+
+#ifdef __linux__
+TEST_IMPL(uptime_locale) {
+  double before;
+  double uptime;
+  double after;
+  int i;
+
+  for (i = 0; i < 10; i++) {
+    ASSERT_NOT_NULL(setlocale(LC_NUMERIC, "C"));
+    ASSERT_OK(uv_uptime(&before));
+    if (setlocale(LC_NUMERIC, "de_DE.UTF-8") == NULL ||
+        strcmp(localeconv()->decimal_point, ",") != 0)
+      RETURN_SKIP("No comma decimal separator available.");
+    ASSERT_OK(uv_uptime(&uptime));
+    ASSERT_NOT_NULL(setlocale(LC_NUMERIC, "C"));
+    ASSERT_OK(uv_uptime(&after));
+
+    /* Only compare samples within the same second, away from .00. */
+    if (before > (uint64_t) before && (uint64_t) before == (uint64_t) after) {
+      ASSERT_DOUBLE_GE(uptime, before);
+      ASSERT_DOUBLE_LE(uptime, after);
+      return 0;
+    }
+    uv_sleep(11);
+  }
+
+  RETURN_SKIP("No fractional uptime sample available.");
+}
+#endif
