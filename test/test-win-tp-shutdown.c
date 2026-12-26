@@ -22,7 +22,8 @@
 /* Exercises uv__win_work_submit() and uv__win_tp_cleanup() on Windows by
  * running concurrent and repeated non-overlapped pipe I/O (which submits
  * blocking ReadFile/WriteFile callbacks to the managed cleanup group and
- * reuses pooled PTP_WORK wrappers) followed by uv_library_shutdown(). */
+ * reuses pooled PTP_WORK wrappers, including re-submitting uv_write() from
+ * inside write_cb) followed by uv_library_shutdown(). */
 
 #include "uv.h"
 #include "task.h"
@@ -34,7 +35,7 @@
 #include <string.h>
 
 #define NPAIRS 2
-#define NROUNDTRIPS 5
+#define NROUNDTRIPS 20
 
 typedef struct {
   uv_pipe_t reader;

@@ -1800,7 +1800,11 @@ static int uv__pipe_write_data(uv_loop_t* loop,
   } else if (handle->flags & UV_HANDLE_NON_OVERLAPPED_PIPE) {
     req->write_buffer = write_buf;
     uv__insert_non_overlapped_write_req(handle, req);
-    if (handle->stream.conn.write_reqs_pending == 0) {
+    /* Check non_overlapped_write_active rather than write_reqs_pending: when
+     * called from write_cb, write_reqs_pending has not yet been decremented,
+     * even though uv__process_pipe_write_req() already cleared the active slot
+     * and drained the queue. */
+    if (handle->pipe.conn.non_overlapped_write_active == NULL) {
       uv__queue_non_overlapped_write(handle);
       /* There shouldn't have been any queued writes before, so we should have
        * dispatched the request we just added. Sanity check the state
