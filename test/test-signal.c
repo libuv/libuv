@@ -72,6 +72,70 @@ TEST_IMPL(win32_signum_number) {
   MAKE_VALGRIND_HAPPY(loop);
   return 0;
 }
+
+#ifndef USING_UV_SHARED
+#include "../src/win/internal.h"
+
+static int win32_signal_cb_calls;
+
+static void win32_signal_cb(uv_signal_t* handle, int signum) {
+  ASSERT_EQ(signum, SIGWINCH);
+  win32_signal_cb_calls++;
+}
+
+TEST_IMPL(win32_signal_oneshot_restart) {
+  uv_signal_t signal;
+  uv_loop_t* loop;
+
+  loop = uv_default_loop();
+  ASSERT_OK(uv_signal_init(loop, &signal));
+
+  /* Fire a one-shot watcher; it should invoke the callback once and stop. */
+  win32_signal_cb_calls = 0;
+  ASSERT_OK(uv_signal_start_oneshot(&signal, win32_signal_cb, SIGWINCH));
+  ASSERT_EQ(1, uv__signal_dispatch(SIGWINCH));
+  ASSERT_EQ(0, uv__signal_dispatch(SIGWINCH));
+  ASSERT_OK(uv_run(loop, UV_RUN_DEFAULT));
+  ASSERT_EQ(1, win32_signal_cb_calls);
+
+  /* Restart the same handle as repeating. Both one-shot flags must be clear. */
+  win32_signal_cb_calls = 0;
+  ASSERT_OK(uv_signal_start(&signal, win32_signal_cb, SIGWINCH));
+  ASSERT_EQ(1, uv__signal_dispatch(SIGWINCH));
+  ASSERT_EQ(1, uv_run(loop, UV_RUN_ONCE));
+  ASSERT_EQ(1, win32_signal_cb_calls);
+  ASSERT_EQ(1, uv__signal_dispatch(SIGWINCH));
+  ASSERT_EQ(1, uv_run(loop, UV_RUN_ONCE));
+  ASSERT_EQ(2, win32_signal_cb_calls);
+
+  /* Start one-shot, stop before dispatch, then restart as repeating. */
+  ASSERT_OK(uv_signal_stop(&signal));
+  ASSERT_OK(uv_signal_start_oneshot(&signal, win32_signal_cb, SIGWINCH));
+  ASSERT_OK(uv_signal_stop(&signal));
+  win32_signal_cb_calls = 0;
+  ASSERT_OK(uv_signal_start(&signal, win32_signal_cb, SIGWINCH));
+  ASSERT_EQ(1, uv__signal_dispatch(SIGWINCH));
+  ASSERT_EQ(1, uv_run(loop, UV_RUN_ONCE));
+  ASSERT_EQ(1, win32_signal_cb_calls);
+  ASSERT_EQ(1, uv__signal_dispatch(SIGWINCH));
+  ASSERT_EQ(1, uv_run(loop, UV_RUN_ONCE));
+  ASSERT_EQ(2, win32_signal_cb_calls);
+
+  /* Restart as one-shot again after stopping. */
+  ASSERT_OK(uv_signal_stop(&signal));
+  win32_signal_cb_calls = 0;
+  ASSERT_OK(uv_signal_start_oneshot(&signal, win32_signal_cb, SIGWINCH));
+  ASSERT_EQ(1, uv__signal_dispatch(SIGWINCH));
+  ASSERT_OK(uv_run(loop, UV_RUN_DEFAULT));
+  ASSERT_EQ(1, win32_signal_cb_calls);
+
+  uv_close((uv_handle_t*) &signal, NULL);
+  ASSERT_OK(uv_run(loop, UV_RUN_DEFAULT));
+
+  MAKE_VALGRIND_HAPPY(loop);
+  return 0;
+}
+#endif  /* !USING_UV_SHARED */
 #else
 #include <errno.h>
 #include <signal.h>

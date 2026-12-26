@@ -605,6 +605,9 @@ TEST_DECLARE   (spawn_no_ext)
 TEST_DECLARE   (spawn_path_no_ext)
 TEST_DECLARE   (ipc_listen_after_bind_twice)
 TEST_DECLARE   (win32_signum_number)
+#if !defined(USING_UV_SHARED)
+TEST_DECLARE   (win32_signal_oneshot_restart)
+#endif
 #else
 TEST_DECLARE   (emfile)
 TEST_DECLARE   (spawn_setuid_setgid)
@@ -1209,6 +1212,9 @@ TASK_LIST_START
   TEST_ENTRY  (spawn_path_no_ext)
   TEST_ENTRY  (ipc_listen_after_bind_twice)
   TEST_ENTRY  (win32_signum_number)
+#if !defined(USING_UV_SHARED)
+  TEST_ENTRY  (win32_signal_oneshot_restart)
+#endif
 #else
   TEST_ENTRY  (emfile)
   TEST_ENTRY  (spawn_setuid_setgid)
