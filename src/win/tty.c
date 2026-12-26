@@ -1049,18 +1049,21 @@ void uv_process_tty_read_raw_req(uv_loop_t* loop, uv_tty_t* handle,
 void uv_process_tty_read_line_req(uv_loop_t* loop, uv_tty_t* handle,
     uv_req_t* req) {
   uv_buf_t buf;
+  int cancelled;
 
   assert(handle->type == UV_TTY);
   assert(handle->flags & UV_HANDLE_TTY_READABLE);
 
   buf = handle->tty.rd.read_line_buffer;
 
-  handle->flags &= ~UV_HANDLE_READ_PENDING;
+  cancelled = handle->flags & UV_HANDLE_READ_CANCELLATION_PENDING;
+  handle->flags &= ~(UV_HANDLE_READ_PENDING | UV_HANDLE_READ_CANCELLATION_PENDING);
   handle->tty.rd.read_line_buffer = uv_null_buf_;
 
   if (!REQ_SUCCESS(req)) {
     /* Read was not successful */
-    if (handle->flags & UV_HANDLE_READING) {
+    if ((handle->flags & UV_HANDLE_READING) &&
+        !(cancelled && GET_REQ_ERROR(req) == ERROR_OPERATION_ABORTED)) {
       /* Real error */
       handle->flags &= ~UV_HANDLE_READING;
       DECREASE_ACTIVE_COUNT(loop, handle);
@@ -1069,8 +1072,7 @@ void uv_process_tty_read_line_req(uv_loop_t* loop, uv_tty_t* handle,
                       &buf);
     }
   } else {
-    if (!(handle->flags & UV_HANDLE_READ_CANCELLATION_PENDING) &&
-        req->u.io.overlapped.InternalHigh != 0) {
+    if (!cancelled && req->u.io.overlapped.InternalHigh != 0) {
       /* Read successful. TODO: read unicode, convert to utf-8 */
       DWORD bytes = req->u.io.overlapped.InternalHigh;
 
@@ -1084,7 +1086,6 @@ void uv_process_tty_read_line_req(uv_loop_t* loop, uv_tty_t* handle,
         handle->read_cb((uv_stream_t*) handle, bytes, &buf);
       }
     }
-    handle->flags &= ~UV_HANDLE_READ_CANCELLATION_PENDING;
   }
 
   /* Wait for more input events. */
