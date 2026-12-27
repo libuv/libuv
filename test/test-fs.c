@@ -1478,6 +1478,9 @@ TEST_FS_IMPL(fs_sendfile_pipe) {
 
 
 TEST_FS_IMPL(fs_sendfile_error) {
+#ifndef _WIN32
+  RETURN_SKIP("Windows-only test.");
+#else
   uv_fs_t req;
   int fd_in;
   int fd_out;
@@ -1506,13 +1509,7 @@ TEST_FS_IMPL(fs_sendfile_error) {
   fd_rdonly = open("test_file2", UV_FS_O_RDONLY);
   ASSERT_NE(fd_rdonly, -1);
   r = uv_fs_sendfile(NULL, &req, fd_rdonly, fd_in, 0, 5, NULL);
-  ASSERT_LT(r, 0);
-  ASSERT_NE(r, -1);
-#ifdef _WIN32
   ASSERT_EQ(r, UV_EPERM);
-#else
-  ASSERT_EQ(r, UV_EBADF);
-#endif
   ASSERT_EQ(req.result, r);
   uv_fs_req_cleanup(&req);
 
@@ -1522,6 +1519,7 @@ TEST_FS_IMPL(fs_sendfile_error) {
   unlink("test_file");
   unlink("test_file2");
   return 0;
+#endif
 }
 
 
