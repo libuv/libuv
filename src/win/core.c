@@ -454,17 +454,23 @@ static PTP_CLEANUP_GROUP uv__win_tp_cleanup_group;
 static uv__win_work_t* uv__win_tp_all;
 static uv__win_work_t* uv__win_tp_freelist;
 static int uv__win_tp_initialized;
+static int uv__win_tp_closing;
 
 
 static VOID CALLBACK uv__win_work_cb(PTP_CALLBACK_INSTANCE instance,
                                      PVOID context,
                                      PTP_WORK work) {
   uv__win_work_t* w = (uv__win_work_t*) context;
-  LPTHREAD_START_ROUTINE fn = w->fn;
-  void* arg = w->arg;
+  LPTHREAD_START_ROUTINE fn;
+  void* arg;
 
   (void) instance;
   (void) work;
+
+  AcquireSRWLockExclusive(&uv__win_tp_lock);
+  fn = w->fn;
+  arg = w->arg;
+  ReleaseSRWLockExclusive(&uv__win_tp_lock);
 
   fn(arg);
 
@@ -485,6 +491,12 @@ int uv__win_work_submit(LPTHREAD_START_ROUTINE fn, void* arg) {
   DWORD err;
 
   AcquireSRWLockExclusive(&uv__win_tp_lock);
+
+  if (uv__win_tp_closing) {
+    ReleaseSRWLockExclusive(&uv__win_tp_lock);
+    SetLastError(ERROR_OPERATION_ABORTED);
+    return 0;
+  }
 
   if (!uv__win_tp_initialized) {
     PTP_CLEANUP_GROUP group;
@@ -533,9 +545,8 @@ int uv__win_work_submit(LPTHREAD_START_ROUTINE fn, void* arg) {
 
   w->fn = fn;
   w->arg = arg;
-  ReleaseSRWLockExclusive(&uv__win_tp_lock);
-
   SubmitThreadpoolWork(w->work);
+  ReleaseSRWLockExclusive(&uv__win_tp_lock);
   return 1;
 }
 
@@ -546,6 +557,7 @@ static void uv__win_tp_cleanup(void) {
   uv__win_work_t* next;
 
   AcquireSRWLockExclusive(&uv__win_tp_lock);
+  uv__win_tp_closing = 1;
   group = uv__win_tp_cleanup_group;
   uv__win_tp_cleanup_group = NULL;
   uv__win_tp_initialized = 0;
@@ -567,6 +579,7 @@ static void uv__win_tp_cleanup(void) {
    * pushed itself onto uv__win_tp_freelist; clear it before freeing nodes. */
   AcquireSRWLockExclusive(&uv__win_tp_lock);
   uv__win_tp_freelist = NULL;
+  uv__win_tp_closing = 0;
   ReleaseSRWLockExclusive(&uv__win_tp_lock);
 
   while (w != NULL) {
