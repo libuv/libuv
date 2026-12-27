@@ -751,6 +751,60 @@ TEST_IMPL(fs_event_watch_dir_short_path) {
 #endif
 
 
+static void fs_event_cb_dir_child_change(uv_fs_event_t* handle,
+                                         const char* filename,
+                                         int events,
+                                         int status) {
+  ASSERT_OK(status);
+
+  /* Ignore events for the watched directory itself, such as those reported
+   * by FSEvents on macOS. */
+  if (filename != NULL && strcmp(filename, "file1") != 0)
+    return;
+
+  ASSERT(events == UV_CHANGE || events == UV_RENAME);
+  fs_event_cb_called++;
+  ASSERT_OK(uv_fs_event_stop(handle));
+  uv_close((uv_handle_t*) handle, close_cb);
+}
+
+TEST_IMPL(fs_event_watch_dir_child_change) {
+#if defined(NO_FS_EVENTS)
+  RETURN_SKIP(NO_FS_EVENTS);
+#elif !defined(__linux__) && !defined(__GNU__) && !defined(_WIN32) && \
+      !defined(__APPLE__)
+  RETURN_SKIP("Directory watching does not report child file changes.");
+#endif
+
+  uv_loop_t* loop = uv_default_loop();
+
+  delete_file("watch_dir_child_change/file1");
+  delete_dir("watch_dir_child_change/");
+  create_dir("watch_dir_child_change");
+  create_file("watch_dir_child_change/file1");
+
+  ASSERT_OK(uv_fs_event_init(loop, &fs_event));
+  ASSERT_OK(uv_fs_event_start(&fs_event,
+                              fs_event_cb_dir_child_change,
+                              "watch_dir_child_change",
+                              0));
+  ASSERT_OK(uv_timer_init(loop, &timer));
+  timer.data = "watch_dir_child_change/file1";
+  ASSERT_OK(uv_timer_start(&timer, timer_cb_touch, 100, 0));
+
+  ASSERT_OK(uv_run(loop, UV_RUN_DEFAULT));
+
+  ASSERT_EQ(1, fs_event_cb_called);
+  ASSERT_EQ(1, timer_cb_touch_called);
+  ASSERT_EQ(1, close_cb_called);
+
+  delete_file("watch_dir_child_change/file1");
+  delete_dir("watch_dir_child_change/");
+
+  MAKE_VALGRIND_HAPPY(loop);
+  return 0;
+}
+
 TEST_IMPL(fs_event_watch_file) {
 #if defined(NO_FS_EVENTS)
   RETURN_SKIP(NO_FS_EVENTS);

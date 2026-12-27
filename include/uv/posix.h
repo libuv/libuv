@@ -28,4 +28,9 @@
   size_t poll_fds_size;                                                       \
   unsigned char poll_fds_iterating;                                           \
 
+#if defined(__GNU__)
+# define UV_PLATFORM_FS_EVENT_FIELDS                                          \
+  void* fs_watcher;
+#endif
+
 #endif /* UV_POSIX_H */
