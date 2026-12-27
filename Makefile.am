@@ -487,9 +487,9 @@ if HURD
 uvinclude_HEADERS += include/uv/posix.h
 libuv_la_SOURCES += src/unix/bsd-ifaddrs.c \
                     src/unix/no-fsevents.c \
-                    src/unix/no-proctitle.c \
                     src/unix/posix-hrtime.c \
                     src/unix/posix-poll.c \
+                    src/unix/proctitle.c \
                     src/unix/hurd.c
 endif
 
