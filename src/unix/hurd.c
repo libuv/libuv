@@ -170,3 +170,8 @@ uint64_t uv_get_constrained_memory(void) {
 uint64_t uv_get_available_memory(void) {
   return uv_get_free_memory();
 }
+
+
+void uv__set_process_title(const char* title) {
+  (void) uv__thread_setname(title);
+}
