@@ -89,6 +89,9 @@ static int uv__tcp_keepalive(uv_tcp_t* handle,
                              unsigned int idle,
                              unsigned int intvl,
                              unsigned int cnt) {
+  if (on && (idle < 1 || intvl < 1 || cnt < 1))
+    return UV_EINVAL;
+
   if (setsockopt(socket,
                  SOL_SOCKET,
                  SO_KEEPALIVE,
@@ -99,9 +102,6 @@ static int uv__tcp_keepalive(uv_tcp_t* handle,
 
   if (!on)
     return 0;
-
-  if (idle < 1 || intvl < 1 || cnt < 1)
-    return UV_EINVAL;
 
   /* Windows 10, version 1709 (build 10.0.16299) and later require second units
    * for TCP keepalive options. */
