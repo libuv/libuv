@@ -315,7 +315,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "GNU")
   list(APPEND uv_libraries dl)
   list(APPEND uv_sources
        src/unix/bsd-ifaddrs.c
-       src/unix/no-fsevents.c
+       src/unix/hurd-fsevents.c
        src/unix/no-proctitle.c
        src/unix/posix-hrtime.c
        src/unix/posix-poll.c
