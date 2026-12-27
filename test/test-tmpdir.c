@@ -80,6 +80,34 @@ TEST_IMPL(tmpdir) {
   r = uv_os_tmpdir(tmpdirx, &lenx);
   ASSERT_OK(r);
 
+  {
+    const char* paths[] = {
+      "C:\\",
+      "\\\\?\\C:\\",
+      "\\\\.\\C:\\",
+      "C:\\tmp\\",
+      "\\\\?\\C:\\tmp\\",
+      "\\\\.\\C:\\tmp\\"
+    };
+    const char* expected[] = {
+      "C:\\",
+      "\\\\?\\C:\\",
+      "\\\\.\\C:\\",
+      "C:\\tmp",
+      "\\\\?\\C:\\tmp",
+      "\\\\.\\C:\\tmp"
+    };
+    unsigned int i;
+
+    for (i = 0; i < ARRAY_SIZE(paths); i++) {
+      ASSERT_OK(uv_os_setenv("TMP", paths[i]));
+      len = sizeof(tmpdir);
+      ASSERT_OK(uv_os_tmpdir(tmpdir, &len));
+      ASSERT_STR_EQ(expected[i], tmpdir);
+      ASSERT_EQ(strlen(expected[i]), len);
+    }
+  }
+
   /* Test empty environment variable */
   r = uv_os_setenv("TMP", "");
   ASSERT_EQ(r, 0);
