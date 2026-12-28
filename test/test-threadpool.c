@@ -22,6 +22,10 @@
 #include "uv.h"
 #include "task.h"
 
+#ifdef _WIN32
+# define putenv _putenv
+#endif
+
 static int work_cb_count;
 static int after_work_cb_count;
 static uv_work_t work_req;
@@ -70,6 +74,59 @@ TEST_IMPL(threadpool_queue_work_einval) {
 
   ASSERT_OK(work_cb_count);
   ASSERT_OK(after_work_cb_count);
+
+  MAKE_VALGRIND_HAPPY(uv_default_loop());
+  return 0;
+}
+
+
+static void getaddrinfo_cb(uv_getaddrinfo_t* req,
+                           int status,
+                           struct addrinfo* res) {
+  ASSERT_OK(status);
+  uv_freeaddrinfo(res);
+}
+
+
+TEST_IMPL(threadpool_queue_work_slow_io) {
+  /* Other work runs while slow I/O work is waiting for its thread limit. */
+
+  uv_getaddrinfo_t reqs[3];
+  struct addrinfo hints;
+  uv_loop_t loop;
+  size_t i;
+
+  /* At most two threads run slow I/O work. */
+  putenv("UV_THREADPOOL_SIZE=4");
+
+  memset(&hints, 0, sizeof(hints));
+  hints.ai_flags = AI_NUMERICHOST;
+
+  ASSERT_OK(uv_loop_init(&loop));
+
+  /* Threads need this mutex to finish a request, keep them busy. */
+  uv_mutex_lock(&loop.wq_mutex);
+  for (i = 0; i < ARRAY_SIZE(reqs); i++)
+    ASSERT_OK(uv_getaddrinfo(&loop,
+                             &reqs[i],
+                             getaddrinfo_cb,
+                             "127.0.0.1",
+                             NULL,
+                             &hints));
+  uv_sleep(100);  /* Let the other threads go idle. */
+
+  work_req.data = &data;
+  ASSERT_OK(uv_queue_work(uv_default_loop(),
+                          &work_req,
+                          work_cb,
+                          after_work_cb));
+  ASSERT_OK(uv_run(uv_default_loop(), UV_RUN_DEFAULT));
+  ASSERT_EQ(1, work_cb_count);
+  ASSERT_EQ(1, after_work_cb_count);
+
+  uv_mutex_unlock(&loop.wq_mutex);
+  ASSERT_OK(uv_run(&loop, UV_RUN_DEFAULT));
+  ASSERT_OK(uv_loop_close(&loop));
 
   MAKE_VALGRIND_HAPPY(uv_default_loop());
   return 0;

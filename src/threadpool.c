@@ -51,6 +51,17 @@ static void uv__cancelled(struct uv__work* w) {
 }
 
 
+/* Slow I/O work doesn't count while it is at its thread limit. */
+static int uv__has_runnable_work(void) {
+  if (uv__queue_empty(&wq))
+    return 0;
+
+  return uv__queue_head(&wq) != &run_slow_work_message ||
+         uv__queue_next(&run_slow_work_message) != &wq ||
+         slow_io_work_running < slow_work_thread_threshold();
+}
+
+
 /* To avoid deadlock with uv_cancel() it's crucial that the worker
  * never holds the global mutex and the loop-local mutex at the same time.
  */
@@ -58,6 +69,7 @@ static void worker(void* arg) {
   struct uv__work* w;
   struct uv__queue* q;
   int is_slow_work;
+  int wake;
 
   uv_thread_setname("libuv-worker");
   uv_sem_post((uv_sem_t*) arg);
@@ -69,10 +81,7 @@ static void worker(void* arg) {
 
     /* Keep waiting while either no work is present or only slow I/O
        and we're at the threshold for that. */
-    while (uv__queue_empty(&wq) ||
-           (uv__queue_head(&wq) == &run_slow_work_message &&
-            uv__queue_next(&run_slow_work_message) == &wq &&
-            slow_io_work_running >= slow_work_thread_threshold())) {
+    while (!uv__has_runnable_work()) {
       idle_threads += 1;
       uv_cond_wait(&cond, &mutex);
       idle_threads -= 1;
@@ -111,12 +120,14 @@ static void worker(void* arg) {
       /* If there is more slow I/O work, schedule it to be run as well. */
       if (!uv__queue_empty(&slow_io_pending_wq)) {
         uv__queue_insert_tail(&wq, &run_slow_work_message);
-        if (idle_threads > 0)
-          uv_cond_signal(&cond);
       }
     }
 
+    /* post() only wakes up the first thread, wake up the next one. */
+    wake = idle_threads > 0 && uv__has_runnable_work();
     uv_mutex_unlock(&mutex);
+    if (wake)
+      uv_cond_signal(&cond);
 
     w = uv__queue_data(q, struct uv__work, wq);
     w->work(w);
@@ -140,6 +151,8 @@ static void worker(void* arg) {
 
 
 static void post(struct uv__queue* q, enum uv__work_kind kind) {
+  int wake;
+
   uv_mutex_lock(&mutex);
   if (kind == UV__WORK_SLOW_IO) {
     /* Insert into a separate queue. */
@@ -153,10 +166,12 @@ static void post(struct uv__queue* q, enum uv__work_kind kind) {
     q = &run_slow_work_message;
   }
 
+  /* If there already is runnable work, then a thread is on its way. */
+  wake = idle_threads > 0 && !uv__has_runnable_work();
   uv__queue_insert_tail(&wq, q);
-  if (idle_threads > 0)
-    uv_cond_signal(&cond);
   uv_mutex_unlock(&mutex);
+  if (wake)
+    uv_cond_signal(&cond);
 }
 
 
