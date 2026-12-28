@@ -371,7 +371,7 @@ static int uv__pipe_getsockpeername(const uv_pipe_t* handle,
   static const int is_linux = 0;
 #endif
   union uv__sockaddr_un sa;
-  socklen_t addrlen;
+  int addrlen;
   size_t slop;
   char* p;
   int err;
@@ -380,20 +380,24 @@ static int uv__pipe_getsockpeername(const uv_pipe_t* handle,
     return UV_EINVAL;
 
   addrlen = sizeof(sa);
-  memset(&sa, 0, addrlen);
+  memset(&sa, 0, sizeof(sa));
   err = uv__getsockpeername((const uv_handle_t*) handle,
                             func,
                             (struct sockaddr*) &sa,
-                            (int*) &addrlen);
+                            &addrlen);
   if (err < 0) {
     *size = 0;
     return err;
   }
 
   slop = 1;
-  if (is_linux && sa.up.path[0] == '\0') {
+  if (is_linux &&
+      addrlen > (int) offsetof(struct sockaddr_un, sun_path) &&
+      sa.up.path[0] == '\0') {
     /* Linux abstract namespace. Not zero-terminated. */
     slop = 0;
+    if (addrlen > (int) sizeof(sa))
+      addrlen = sizeof(sa);
     addrlen -= offsetof(struct sockaddr_un, sun_path);
   } else {
     p = memchr(sa.up.path, '\0', sizeof(sa.up.path));
@@ -402,7 +406,7 @@ static int uv__pipe_getsockpeername(const uv_pipe_t* handle,
     addrlen = p - sa.up.path;
   }
 
-  if ((size_t)addrlen + slop > *size) {
+  if ((size_t) addrlen + slop > *size) {
     *size = addrlen + slop;
     return UV_ENOBUFS;
   }
@@ -410,8 +414,8 @@ static int uv__pipe_getsockpeername(const uv_pipe_t* handle,
   memcpy(buffer, sa.up.path, addrlen);
   *size = addrlen;
 
-  /* only null-terminate if it's not an abstract socket */
-  if (buffer[0] != '\0')
+  /* Only null-terminate if it's not an abstract socket. */
+  if (slop)
     buffer[addrlen] = '\0';
 
   return 0;

@@ -118,6 +118,62 @@ static void pipe_server_connection_cb(uv_stream_t* handle, int status) {
 }
 
 
+#ifndef _WIN32
+static void check_unnamed_pipe_names(uv_loop_t* loop) {
+  uv_pipe_t pipe_handle;
+  char* buf;
+  size_t len;
+  int fds[2];
+
+  ASSERT_OK(socketpair(AF_UNIX, SOCK_STREAM, 0, fds));
+  ASSERT_OK(uv_pipe_init(loop, &pipe_handle, 0));
+  ASSERT_OK(uv_pipe_open(&pipe_handle, fds[0]));
+
+  /* Leave buf uninitialized to verify getsockname/getpeername do not read
+   * buffer[0] before writing when the socket is unnamed.
+   */
+  buf = malloc(1);
+  ASSERT_NOT_NULL(buf);
+  len = 1;
+  ASSERT_OK(uv_pipe_getsockname(&pipe_handle, buf, &len));
+  ASSERT_EQ(len, 0);
+  ASSERT_EQ(buf[0], '\0');
+  free(buf);
+
+  buf = malloc(1);
+  ASSERT_NOT_NULL(buf);
+  len = 1;
+  ASSERT_OK(uv_pipe_getpeername(&pipe_handle, buf, &len));
+  ASSERT_EQ(len, 0);
+  ASSERT_EQ(buf[0], '\0');
+  free(buf);
+
+  buf = malloc(16);
+  ASSERT_NOT_NULL(buf);
+  memset(buf, 'X', 16);
+  len = 16;
+  ASSERT_OK(uv_pipe_getsockname(&pipe_handle, buf, &len));
+  ASSERT_EQ(len, 0);
+  ASSERT_EQ(buf[0], '\0');
+
+  memset(buf, 'X', 16);
+  len = 16;
+  ASSERT_OK(uv_pipe_getpeername(&pipe_handle, buf, &len));
+  ASSERT_EQ(len, 0);
+  ASSERT_EQ(buf[0], '\0');
+
+  len = 0;
+  ASSERT_EQ(UV_EINVAL, uv_pipe_getsockname(&pipe_handle, buf, &len));
+  ASSERT_EQ(UV_EINVAL, uv_pipe_getpeername(&pipe_handle, buf, &len));
+  free(buf);
+
+  uv_close((uv_handle_t*) &pipe_handle, NULL);
+  ASSERT_OK(uv_run(loop, UV_RUN_DEFAULT));
+  ASSERT_OK(close(fds[1]));
+}
+#endif
+
+
 TEST_IMPL(pipe_getsockname) {
 #if defined(NO_SELF_CONNECT)
   RETURN_SKIP(NO_SELF_CONNECT);
@@ -218,6 +274,10 @@ TEST_IMPL(pipe_getsockname) {
   ASSERT_EQ(1, pipe_client_connect_cb_called);
   ASSERT_EQ(2, pipe_close_cb_called);
 
+#ifndef _WIN32
+  check_unnamed_pipe_names(loop);
+#endif
+
   MAKE_VALGRIND_HAPPY(loop);
   return 0;
 }
@@ -228,6 +288,7 @@ TEST_IMPL(pipe_getsockname_abstract) {
   static const char name[] = "\0" TEST_PIPENAME "\0";
 #if defined(__linux__)
   char buf[256];
+  char* exact_buf;
   size_t buflen;
 
   buflen = sizeof(buf);
@@ -237,6 +298,17 @@ TEST_IMPL(pipe_getsockname_abstract) {
   ASSERT_OK(uv_pipe_getsockname(&pipe_server, buf, &buflen));
   ASSERT_UINT64_EQ(sizeof(name) - 1, buflen);
   ASSERT_MEM_EQ(name, buf, buflen);
+
+  /* Abstract socket names are not NUL-terminated; exact-size uninitialized
+   * buffer must succeed without reading or writing past the name length.
+   */
+  buflen = sizeof(name) - 1;
+  exact_buf = malloc(buflen);
+  ASSERT_NOT_NULL(exact_buf);
+  ASSERT_OK(uv_pipe_getsockname(&pipe_server, exact_buf, &buflen));
+  ASSERT_UINT64_EQ(sizeof(name) - 1, buflen);
+  ASSERT_MEM_EQ(name, exact_buf, buflen);
+  free(exact_buf);
   ASSERT_OK(uv_listen((uv_stream_t*) &pipe_server,
                       0,
                       pipe_server_connection_cb));
