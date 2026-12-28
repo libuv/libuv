@@ -4024,9 +4024,130 @@ static void fs_write_alotof_bufs(int add_flags) {
   unlink("test_file");
   free(iovs);
 }
+
+
+static void fs_write_empty_bufs_cb(uv_fs_t* req) {
+  ASSERT_EQ(req->fs_type, UV_FS_WRITE);
+  ASSERT_EQ(req->result, 2);
+  write_cb_count++;
+  uv_fs_req_cleanup(req);
+}
+
+
+static void fs_write_empty_bufs(int add_flags) {
+  char empty[] = "";
+  char foo[] = "foo";
+  char a[] = "A";
+  char b[] = "B";
+  char read_buf[16];
+  int iovmax;
+  unsigned int empty_count;
+  unsigned int iovcount;
+  unsigned int i;
+  uv_buf_t* iovs;
+  uv_file file;
+  int r;
+
+  iovmax = uv_test_getiovmax();
+  ASSERT_GT(iovmax, 0);
+  empty_count = (unsigned int) iovmax;
+  if (empty_count > 4096)
+    empty_count = 4096;
+  iovcount = empty_count + 3;
+
+  iovs = malloc(sizeof(*iovs) * iovcount);
+  ASSERT_NOT_NULL(iovs);
+
+  unlink("test_file");
+  loop = uv_default_loop();
+
+  r = uv_fs_open(NULL,
+                 &open_req1,
+                 "test_file",
+                 UV_FS_O_RDWR | UV_FS_O_CREAT | add_flags,
+                 S_IWUSR | S_IRUSR,
+                 NULL);
+  ASSERT_GE(r, 0);
+  file = open_req1.result;
+  uv_fs_req_cleanup(&open_req1);
+
+  /* Leading run of empty buffers spanning IOV_MAX followed by data. */
+  for (i = 0; i < empty_count; ++i)
+    iovs[i] = uv_buf_init(empty, 0);
+  iovs[empty_count] = uv_buf_init(foo, 3);
+
+  r = uv_fs_write(NULL, &write_req, file, iovs, empty_count + 1, -1, NULL);
+  ASSERT_EQ(r, 3);
+  ASSERT_EQ(write_req.result, 3);
+  uv_fs_req_cleanup(&write_req);
+
+  /* Data around an IOV_MAX run of empty buffers, plus a trailing empty buf. */
+  iovs[0] = uv_buf_init(a, 1);
+  for (i = 1; i <= empty_count; ++i)
+    iovs[i] = uv_buf_init(empty, 0);
+  iovs[empty_count + 1] = uv_buf_init(b, 1);
+  iovs[empty_count + 2] = uv_buf_init(empty, 0);
+
+  r = uv_fs_write(NULL, &write_req, file, iovs, iovcount, -1, NULL);
+  ASSERT_EQ(r, 2);
+  ASSERT_EQ(write_req.result, 2);
+  uv_fs_req_cleanup(&write_req);
+
+  /* Same layout with an explicit file offset (pwrite/pwritev path). */
+  r = uv_fs_write(NULL, &write_req, file, iovs, iovcount, 5, NULL);
+  ASSERT_EQ(r, 2);
+  ASSERT_EQ(write_req.result, 2);
+  uv_fs_req_cleanup(&write_req);
+
+  /* Async write exceeding IOV_MAX with embedded empty buffers. */
+  write_cb_count = 0;
+  r = uv_fs_write(loop,
+                  &write_req,
+                  file,
+                  iovs,
+                  iovcount,
+                  7,
+                  fs_write_empty_bufs_cb);
+  ASSERT_OK(r);
+  ASSERT_OK(uv_run(loop, UV_RUN_DEFAULT));
+  ASSERT_EQ(write_cb_count, 1);
+
+  /* All-empty buffers: succeed on valid fd and still report EBADF on -1. */
+  for (i = 0; i < empty_count + 1; ++i)
+    iovs[i] = uv_buf_init(empty, 0);
+
+  r = uv_fs_write(NULL, &write_req, file, iovs, empty_count + 1, -1, NULL);
+  ASSERT_OK(r);
+  ASSERT_OK(write_req.result);
+  uv_fs_req_cleanup(&write_req);
+
+  r = uv_fs_write(NULL, &write_req, -1, iovs, empty_count + 1, -1, NULL);
+  ASSERT_EQ(r, UV_EBADF);
+  ASSERT_EQ(write_req.result, UV_EBADF);
+  uv_fs_req_cleanup(&write_req);
+
+  memset(read_buf, 0, sizeof(read_buf));
+  iov = uv_buf_init(read_buf, sizeof(read_buf));
+  r = uv_fs_read(NULL, &read_req, file, &iov, 1, 0, NULL);
+  ASSERT_EQ(r, 9);
+  ASSERT_EQ(read_req.result, 9);
+  ASSERT_MEM_EQ(read_buf, "fooABABAB", 9);
+  uv_fs_req_cleanup(&read_req);
+
+  r = uv_fs_close(NULL, &close_req, file, NULL);
+  ASSERT_OK(r);
+  uv_fs_req_cleanup(&close_req);
+
+  unlink("test_file");
+  free(iovs);
+}
+
+
 TEST_FS_IMPL(fs_write_alotof_bufs) {
   fs_write_alotof_bufs(0);
   fs_write_alotof_bufs(UV_FS_O_FILEMAP);
+  fs_write_empty_bufs(0);
+  fs_write_empty_bufs(UV_FS_O_FILEMAP);
 
   MAKE_VALGRIND_HAPPY(uv_default_loop());
   return 0;

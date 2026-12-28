@@ -1650,6 +1650,21 @@ static int uv__fs_write_all(uv_fs_t* req) {
   total = 0;
 
   while (nbufs > 0) {
+    while (nbufs > 0 && req->bufs->len == 0) {
+      req->bufs++;
+      nbufs--;
+    }
+
+    if (nbufs == 0) {
+      if (total > 0)
+        break;
+      /* All buffers are empty; issue one zero-byte write so fd errors
+       * (such as EBADF) are still reported.
+       */
+      req->bufs = bufs;
+      nbufs = 1;
+    }
+
     req->nbufs = nbufs;
     if (req->nbufs > iovmax)
       req->nbufs = iovmax;
