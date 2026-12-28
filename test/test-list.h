@@ -659,6 +659,7 @@ TEST_DECLARE  (fork_fs_events_file_parent_child)
 #ifndef __MVS__
 TEST_DECLARE  (fork_threadpool_queue_work_simple)
 TEST_DECLARE  (fork_threadpool_unused_in_child)
+TEST_DECLARE  (fork_threadpool_pending_wakeup)
 #endif
 #endif
 
@@ -1411,6 +1412,7 @@ TASK_LIST_START
 #ifndef __MVS__
   TEST_ENTRY  (fork_threadpool_queue_work_simple)
   TEST_ENTRY  (fork_threadpool_unused_in_child)
+  TEST_ENTRY  (fork_threadpool_pending_wakeup)
 #endif
 #endif
 
