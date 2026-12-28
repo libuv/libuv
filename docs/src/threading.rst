@@ -150,7 +150,7 @@ Threads
 
     .. versionadded:: 1.50.0
 
-.. c:function:: int uv_thread_getname(uv_thread_t* tid, char* name, size_t* size)
+.. c:function:: int uv_thread_getname(uv_thread_t* tid, char* name, size_t size)
 
     Gets the name of the thread specified by `tid`. The thread name is copied, with the trailing NUL, into the buffer
     pointed to by `name`. The `size` parameter specifies the size of the buffer pointed to by `name`.
