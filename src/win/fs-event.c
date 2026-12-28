@@ -109,6 +109,12 @@ static int uv__split_path(const WCHAR* filename, WCHAR** dir,
   i = len;
   while (i > 0 && filename[--i] != '\\' && filename[i] != '/');
 
+  /* For C:file, watch the current directory on C: and match only file. */
+  if (i == 0 && len > 2 && filename[1] == L':' &&
+      ((filename[0] >= L'A' && filename[0] <= L'Z') ||
+       (filename[0] >= L'a' && filename[0] <= L'z')))
+    i = 1;
+
   if (i == 0) {
     if (dir) {
       dir_len = GetCurrentDirectoryW(0, NULL);
