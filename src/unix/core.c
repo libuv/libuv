@@ -526,20 +526,18 @@ int uv__socket(int domain, int type, int protocol) {
   if (err == 0)
     err = uv__cloexec(sockfd, 1);
 
+#if defined(SO_NOSIGPIPE)
+  if (err == 0) {
+    int on = 1;
+    if (setsockopt(sockfd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on)))
+      err = UV__ERR(errno);
+  }
+#endif
+
   if (err) {
     uv__close(sockfd);
     return err;
   }
-
-#if defined(SO_NOSIGPIPE)
-  {
-    int on = 1;
-    if (setsockopt(sockfd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on))) {
-      uv__close(sockfd);
-      return UV__ERR(errno);
-    }
-  }
-#endif
 
   return sockfd;
 }
