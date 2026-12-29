@@ -27,6 +27,7 @@
 # include <windows.h>
 #else /*  Unix */
 # include <fcntl.h>
+# include <termios.h>
 # include <unistd.h>
 # if defined(__linux__) && !defined(__ANDROID__) || defined(__GNU__)
 #  include <pty.h>
@@ -529,6 +530,42 @@ TEST_IMPL(tty_file) {
 #endif
   return 0;
 }
+
+TEST_IMPL(tty_close_restores_mode) {
+#ifdef _WIN32
+  RETURN_SKIP("Unix only test");
+#else
+  struct termios before;
+  struct termios after;
+  uv_tty_t tty;
+  int check_fd;
+  int fd;
+
+  /* /dev/tty takes the select() fallback on macOS. */
+  fd = open("/dev/tty", O_RDWR);
+  if (fd < 0)
+    RETURN_SKIP("Cannot open /dev/tty");
+
+  /* uv_close() can close fd, look at the terminal through another one. */
+  check_fd = open("/dev/tty", O_RDWR);
+  ASSERT_GE(check_fd, 0);
+
+  ASSERT_OK(tcgetattr(check_fd, &before));
+  ASSERT_OK(uv_tty_init(uv_default_loop(), &tty, fd, 0));
+  ASSERT_OK(uv_tty_set_mode(&tty, UV_TTY_MODE_RAW));
+  uv_close((uv_handle_t*) &tty, NULL);
+  ASSERT_OK(uv_run(uv_default_loop(), UV_RUN_DEFAULT));
+
+  ASSERT_OK(tcgetattr(check_fd, &after));
+  ASSERT_OK(tcsetattr(check_fd, TCSANOW, &before));
+  ASSERT_EQ(after.c_lflag & (ECHO | ICANON), before.c_lflag & (ECHO | ICANON));
+  ASSERT_OK(close(check_fd));
+
+  MAKE_VALGRIND_HAPPY(uv_default_loop());
+  return 0;
+#endif
+}
+
 
 TEST_IMPL(tty_pty) {
 /* TODO(gengjiawen): Fix test on QEMU. */

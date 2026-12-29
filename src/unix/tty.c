@@ -354,7 +354,10 @@ void uv__tty_close(uv_tty_t* handle) {
   int expected;
   int fd;
 
-  fd = handle->io_watcher.fd;
+  /* Not io_watcher.fd: on macOS that can be the fake fd of the select()
+   * fallback, while orig_termios_fd holds the real one.
+   */
+  fd = uv__stream_fd(handle);
   if (fd == -1)
     goto done;
 
