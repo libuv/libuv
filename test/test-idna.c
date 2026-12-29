@@ -263,6 +263,100 @@ TEST_IMPL(idna_toascii) {
   T("βόλος.com", "xn--nxasmm1c.com");
   T("ශ්‍රී.com", "xn--10cl1a0b660p.com");
   T("نامه‌ای.com", "xn--mgba3gch31f060k.com");
+  /* Non-ASCII dot separators between pure-ASCII labels. */
+  T("example。com", "example.com");
+  T("。com", ".com");
+  T("example。", "example.");
+  T("。", ".");
+  /* Mixed ASCII and IDN multi-label hostnames. */
+  T("api.café.service.example.com", "api.xn--caf-dma.service.example.com");
+  /* First-step Punycode damp boundary (delta = 6300 = 9 * 700). */
+  T("\xE1\xA4\x9C\xE1\xA5\x84", "xn--9efzf");
+  /* Pure-ASCII SWAR length & high-bit boundary sweep (1..35 bytes). */
+  {
+    char in[40];
+    char out[40];
+    size_t len;
+    size_t pos;
+    ssize_t rc;
+
+    for (len = 1; len <= 35; len++) {
+      for (pos = 0; pos < len; pos++)
+        in[pos] = (char) ('a' + (pos % 26));
+      if (len > 4)
+        in[len / 2] = '.';
+
+      /* Exact buffer fit: capacity == len + 1. */
+      memset(out, 0x5A, sizeof(out));
+      rc = uv__idna_toascii(in, in + len, out, out + len + 1);
+      ASSERT_EQ(rc, (ssize_t) (len + 1));
+      ASSERT_OK(memcmp(out, in, len));
+      ASSERT_EQ(out[len], '\0');
+      ASSERT_EQ((unsigned char) out[len + 1], 0x5A);
+
+      /* One byte short: capacity == len must fail with UV_EINVAL. */
+      memset(out, 0x5A, sizeof(out));
+      rc = uv__idna_toascii(in, in + len, out, out + len);
+      ASSERT_EQ(rc, UV_EINVAL);
+      ASSERT_EQ((unsigned char) out[len], 0x5A);
+
+      /* Flip bit 7 at every single byte offset in [0, len). */
+      for (pos = 0; pos < len; pos++) {
+        char saved = in[pos];
+        in[pos] = (char) (saved | 0x80);
+        ASSERT_EQ(UV_EINVAL,
+                  uv__idna_toascii(in, in + len, out, out + sizeof(out)));
+        in[pos] = saved;
+      }
+    }
+  }
+  /* Embedded NUL and 0x7F remain pure ASCII. */
+  {
+    static const char nul_in[] = { 'a', '\0', 'b', 0x7F };
+    char out[16];
+    ssize_t rc;
+
+    rc = uv__idna_toascii(nul_in, nul_in + sizeof(nul_in), out,
+                          out + sizeof(out));
+    ASSERT_EQ(rc, (ssize_t) (sizeof(nul_in) + 1));
+    ASSERT_OK(memcmp(out, nul_in, sizeof(nul_in)));
+    ASSERT_EQ(out[sizeof(nul_in)], '\0');
+  }
+  /* IDN labels at and above the 64-codepoint stack-cache cutoff. */
+  T("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaé",
+    "xn--aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1pf");
+  T("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaé",
+    "xn--aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-2sf");
+  T("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaé",
+    "xn--aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-3vf");
+  T("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    "aaaaaaaaaaaa\xC2\x80éê中.example.com",
+    "xn--aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    "aaaaaaaaaaaaaaaa-gca403fjc49109f.example.com");
+  /* Tight output buffer on mixed IDN label must fail cleanly in bounds. */
+  {
+    static const char mixed[] = "caf\xC3\xA9.example.com";
+    char out[16];
+
+    memset(out, 0x5A, sizeof(out));
+    ASSERT_EQ(UV_EINVAL,
+              uv__idna_toascii(mixed, mixed + sizeof(mixed) - 1, out,
+                               out + 14));
+    ASSERT_EQ((unsigned char) out[14], 0x5A);
+  }
+  /* Punycode delta overflow (>3856 ASCII + U+10FFFF) returns UV_E2BIG. */
+  {
+    char big[3904];
+    char out[256];
+
+    memset(big, 'a', 3900);
+    big[3900] = (char) 0xF4;
+    big[3901] = (char) 0x8F;
+    big[3902] = (char) 0xBF;
+    big[3903] = (char) 0xBF;
+    ASSERT_EQ(UV_E2BIG,
+              uv__idna_toascii(big, big + sizeof(big), out, out + sizeof(out)));
+  }
   return 0;
 }
 

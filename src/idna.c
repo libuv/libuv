@@ -155,92 +155,266 @@ unsigned uv__utf8_decode1(const char** p, const char* pe) {
 }
 
 
-static int uv__idna_toascii_label(const char* s, const char* se,
-                                  char** d, char* de) {
+/* Single-pass SWAR check-and-copy for pure-ASCII hostnames.
+ * Caller guarantees s < se, (size_t) (de - d) > (size_t) (se - s), and that
+ * |s| and |d| do not overlap. Returns 1 and NUL-terminates |d| if every byte
+ * in [s, se) is < 0x80, or 0 if any non-ASCII byte is present.
+ */
+static int uv__idna_copy_ascii(const char* s, const char* se, char* d) {
+  static const uint64_t high_bits =
+      ((uint64_t) 0x80808080U << 32) | 0x80808080U;
+  const char* p;
+  char* o;
+  size_t len;
+  size_t mid;
+  uint64_t w0;
+  uint64_t w1;
+  uint32_t w32a;
+  uint32_t w32b;
+
+  len = (size_t) (se - s);
+  if (len >= sizeof(w0)) {
+    if (len <= 2 * sizeof(w0)) {
+      memcpy(&w0, s, sizeof(w0));
+      memcpy(&w1, se - sizeof(w1), sizeof(w1));
+      if ((w0 | w1) & high_bits)
+        return 0;
+      memcpy(d, &w0, sizeof(w0));
+      memcpy(d + len - sizeof(w1), &w1, sizeof(w1));
+      d[len] = '\0';
+      return 1;
+    }
+
+    p = s;
+    o = d;
+    while (p + sizeof(w0) <= se) {
+      memcpy(&w0, p, sizeof(w0));
+      if (w0 & high_bits)
+        return 0;
+      memcpy(o, &w0, sizeof(w0));
+      p += sizeof(w0);
+      o += sizeof(w0);
+    }
+    if (p < se) {
+      memcpy(&w1, se - sizeof(w1), sizeof(w1));
+      if (w1 & high_bits)
+        return 0;
+      memcpy(d + len - sizeof(w1), &w1, sizeof(w1));
+    }
+    d[len] = '\0';
+    return 1;
+  }
+
+  if (len >= sizeof(w32a)) {
+    memcpy(&w32a, s, sizeof(w32a));
+    memcpy(&w32b, se - sizeof(w32b), sizeof(w32b));
+    if ((w32a | w32b) & 0x80808080U)
+      return 0;
+    memcpy(d, &w32a, sizeof(w32a));
+    memcpy(d + len - sizeof(w32b), &w32b, sizeof(w32b));
+    d[len] = '\0';
+    return 1;
+  }
+
+  /* 1 <= len <= 3. */
+  mid = len >> 1;
+  if ((((unsigned char) s[0]) |
+       ((unsigned char) s[mid]) |
+       ((unsigned char) s[len - 1])) & 0x80U)
+    return 0;
+  d[0] = s[0];
+  d[mid] = s[mid];
+  d[len - 1] = s[len - 1];
+  d[len] = '\0';
+  return 1;
+}
+
+
+static void uv__punycode_emit_delta(unsigned delta,
+                                    unsigned* bias_p,
+                                    unsigned* h_p,
+                                    int* first_p,
+                                    char** d,
+                                    char* de) {
   static const char alphabet[] = "abcdefghijklmnopqrstuvwxyz0123456789";
-  const char* ss;
-  unsigned c;
+  unsigned bias;
   unsigned h;
   unsigned k;
-  unsigned n;
-  unsigned m;
   unsigned q;
   unsigned t;
   unsigned x;
   unsigned y;
+
+  bias = *bias_p;
+  for (k = 36, q = delta; /* empty */; k += 36) {
+    t = 1;
+
+    if (k > bias)
+      t = k - bias;
+
+    if (t > 26)
+      t = 26;
+
+    if (q < t)
+      break;
+
+    /* TODO(bnoordhuis) Since 1 <= t <= 26 and therefore
+     * 10 <= y <= 35, we can optimize the long division
+     * into a table-based reciprocal multiplication.
+     */
+    x = q - t;
+    y = 36 - t;  /* 10 <= y <= 35 since 1 <= t <= 26. */
+    q = x / y;
+    t = t + x % y;  /* 1 <= t <= 35 because of y. */
+
+    if (*d < de)
+      *(*d)++ = alphabet[t];
+  }
+
+  if (*d < de)
+    *(*d)++ = alphabet[q];
+
+  if (*first_p) {
+    delta /= 700;
+    *first_p = 0;
+  } else {
+    delta >>= 1;
+  }
+
+  /* No overflow check is needed because |delta| was just
+   * divided by at least 2 and |delta+delta >= delta + delta/h|.
+   */
+  h = *h_p + 1;
+  *h_p = h;
+  delta += delta / h;
+
+  for (bias = 0; delta > 35 * 26 / 2; bias += 36)
+    delta /= 35;
+
+  *bias_p = bias + 36 * delta / (delta + 38);
+}
+
+
+/* Encode one non-ASCII label in [s, se) to Punycode.
+ * Caller guarantees all UTF-8 sequences in [s, se) are valid and |todo| > 0.
+ */
+static int uv__idna_toascii_label(const char* s, const char* se,
+                                  char** d, char* de,
+                                  unsigned h, unsigned todo) {
+  uint32_t cps[64];
+  const char* ss;
+  unsigned c;
+  unsigned count;
+  unsigned i;
+  unsigned n;
+  unsigned m;
+  unsigned x;
+  unsigned y;
   unsigned bias;
   unsigned delta;
-  unsigned todo;
   int first;
 
-  h = 0;
+  assert(todo > 0);
   ss = s;
-  todo = 0;
 
-  /* Note: after this loop we've visited all UTF-8 characters and know
-   * they're legal so we no longer need to check for decode errors.
-   */
-  while (s < se) {
-    c = uv__utf8_decode1(&s, se);
-
-    if (c == UINT_MAX)
-      return UV_EINVAL;
-
-    if (c < 128)
-      h++;
-    else
-      todo++;
-  }
-
-  /* Only write "xn--" when there are non-ASCII characters. */
-  if (todo > 0) {
-    if (*d < de) *(*d)++ = 'x';
-    if (*d < de) *(*d)++ = 'n';
-    if (*d < de) *(*d)++ = '-';
-    if (*d < de) *(*d)++ = '-';
-  }
-
-  /* Write ASCII characters. */
-  x = 0;
-  s = ss;
-  while (s < se) {
-    c = uv__utf8_decode1(&s, se);
-    assert(c != UINT_MAX);
-
-    if (c > 127)
-      continue;
-
-    if (*d < de)
-      *(*d)++ = c;
-
-    if (++x == h)
-      break;  /* Visited all ASCII characters. */
-  }
-
-  if (todo == 0)
-    return h;
-
-  /* Only write separator when we've written ASCII characters first. */
-  if (h > 0)
-    if (*d < de)
-      *(*d)++ = '-';
+  if (*d < de) *(*d)++ = 'x';
+  if (*d < de) *(*d)++ = 'n';
+  if (*d < de) *(*d)++ = '-';
+  if (*d < de) *(*d)++ = '-';
 
   n = 128;
   bias = 72;
   delta = 0;
   first = 1;
 
+  if (h <= ARRAY_SIZE(cps) &&
+      todo <= ARRAY_SIZE(cps) &&
+      h + todo <= ARRAY_SIZE(cps)) {
+    count = h + todo;
+    for (i = 0; i < count; i++) {
+      c = uv__utf8_decode1(&s, se);
+      assert(c != UINT_MAX);
+      cps[i] = c;
+      if (c < 128 && *d < de)
+        *(*d)++ = (char) c;
+    }
+
+    if (h > 0 && *d < de)
+      *(*d)++ = '-';
+
+    while (todo > 0) {
+      m = UINT_MAX;
+      for (i = 0; i < count; i++) {
+        c = cps[i];
+        if (c >= n && c < m)
+          m = c;
+      }
+
+      x = m - n;
+      y = h + 1;
+
+      if (x > ~delta / y)
+        return UV_E2BIG;  /* Overflow. */
+
+      delta += x * y;
+      n = m;
+
+      for (i = 0; i < count; i++) {
+        c = cps[i];
+
+        if (c < n) {
+          if (++delta == 0)
+            return UV_E2BIG;  /* Overflow. */
+          continue;
+        }
+
+        if (c != n)
+          continue;
+
+        uv__punycode_emit_delta(delta, &bias, &h, &first, d, de);
+        delta = 0;
+        todo--;
+      }
+
+      delta++;
+      n++;
+    }
+
+    return 0;
+  }
+
+  /* Fallback for labels exceeding 64 code points without heap allocation. */
+  if (h > 0) {
+    x = 0;
+    s = ss;
+    while (s < se) {
+      c = uv__utf8_decode1(&s, se);
+      assert(c != UINT_MAX);
+
+      if (c > 127)
+        continue;
+
+      if (*d < de)
+        *(*d)++ = (char) c;
+
+      if (++x == h)
+        break;  /* Visited all ASCII characters. */
+    }
+
+    if (*d < de)
+      *(*d)++ = '-';
+  }
+
   while (todo > 0) {
-    m = -1;
+    m = UINT_MAX;
     s = ss;
 
     while (s < se) {
       c = uv__utf8_decode1(&s, se);
       assert(c != UINT_MAX);
 
-      if (c >= n)
-        if (c < m)
-          m = c;
+      if (c >= n && c < m)
+        m = c;
     }
 
     x = m - n;
@@ -257,58 +431,16 @@ static int uv__idna_toascii_label(const char* s, const char* se,
       c = uv__utf8_decode1(&s, se);
       assert(c != UINT_MAX);
 
-      if (c < n)
+      if (c < n) {
         if (++delta == 0)
           return UV_E2BIG;  /* Overflow. */
+        continue;
+      }
 
       if (c != n)
         continue;
 
-      for (k = 36, q = delta; /* empty */; k += 36) {
-        t = 1;
-
-        if (k > bias)
-          t = k - bias;
-
-        if (t > 26)
-          t = 26;
-
-        if (q < t)
-          break;
-
-        /* TODO(bnoordhuis) Since 1 <= t <= 26 and therefore
-         * 10 <= y <= 35, we can optimize the long division
-         * into a table-based reciprocal multiplication.
-         */
-        x = q - t;
-        y = 36 - t;  /* 10 <= y <= 35 since 1 <= t <= 26. */
-        q = x / y;
-        t = t + x % y;  /* 1 <= t <= 35 because of y. */
-
-        if (*d < de)
-          *(*d)++ = alphabet[t];
-      }
-
-      if (*d < de)
-        *(*d)++ = alphabet[q];
-
-      delta /= 2;
-
-      if (first) {
-        delta /= 350;
-        first = 0;
-      }
-
-      /* No overflow check is needed because |delta| was just
-       * divided by 2 and |delta+delta >= delta + delta/h|.
-       */
-      h++;
-      delta += delta / h;
-
-      for (bias = 0; delta > 35 * 26 / 2; bias += 36)
-        delta /= 35;
-
-      bias += 36 * delta / (delta + 38);
+      uv__punycode_emit_delta(delta, &bias, &h, &first, d, de);
       delta = 0;
       todo--;
     }
@@ -325,15 +457,26 @@ ssize_t uv__idna_toascii(const char* s, const char* se, char* d, char* de) {
   const char* si;
   const char* st;
   unsigned c;
+  unsigned h;
+  unsigned todo;
   char* ds;
+  size_t avail;
+  size_t copy_len;
   int rc;
 
   if (s == se)
     return UV_EINVAL;
 
-  ds = d;
+  if (d < de && (size_t) (de - d) > (size_t) (se - s)) {
+    if (uv__idna_copy_ascii(s, se, d))
+      return (se - s) + 1;
+  }
 
+  ds = d;
   si = s;
+  h = 0;
+  todo = 0;
+
   while (si < se) {
     st = si;
     c = uv__utf8_decode1(&si, se);
@@ -341,28 +484,55 @@ ssize_t uv__idna_toascii(const char* s, const char* se, char* d, char* de) {
     if (c == UINT_MAX)
       return UV_EINVAL;
 
-    if (c != '.')
-      if (c != 0x3002)  /* 。 */
-        if (c != 0xFF0E)  /* ． */
-          if (c != 0xFF61)  /* ｡ */
-            continue;
+    if (c != '.' &&
+        c != 0x3002 &&  /* 。 */
+        c != 0xFF0E &&  /* ． */
+        c != 0xFF61) {  /* ｡ */
+      if (c < 128)
+        h++;
+      else
+        todo++;
+      continue;
+    }
 
-    rc = uv__idna_toascii_label(s, st, &d, de);
-
-    if (rc < 0)
-      return rc;
+    if (todo == 0) {
+      avail = (d < de) ? (size_t) (de - d) : 0;
+      copy_len = (size_t) (st - s);
+      if (copy_len > avail)
+        copy_len = avail;
+      if (copy_len > 0) {
+        memcpy(d, s, copy_len);
+        d += copy_len;
+      }
+    } else {
+      rc = uv__idna_toascii_label(s, st, &d, de, h, todo);
+      if (rc < 0)
+        return rc;
+    }
 
     if (d < de)
       *d++ = '.';
 
     s = si;
+    h = 0;
+    todo = 0;
   }
 
   if (s < se) {
-    rc = uv__idna_toascii_label(s, se, &d, de);
-
-    if (rc < 0)
-      return rc;
+    if (todo == 0) {
+      avail = (d < de) ? (size_t) (de - d) : 0;
+      copy_len = (size_t) (se - s);
+      if (copy_len > avail)
+        copy_len = avail;
+      if (copy_len > 0) {
+        memcpy(d, s, copy_len);
+        d += copy_len;
+      }
+    } else {
+      rc = uv__idna_toascii_label(s, se, &d, de, h, todo);
+      if (rc < 0)
+        return rc;
+    }
   }
 
   if (d >= de)
