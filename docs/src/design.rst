@@ -148,6 +148,14 @@ stages of a loop iteration:
    it will continue from the start if it's still *alive*, otherwise it will also end.
 
 
+.. note::
+    Within each of the idle, prepare and check phases, callbacks run in reverse
+    order of handle activation. For example, if you start idle handle ``A`` and
+    then idle handle ``B``, the loop calls ``B`` before ``A`` on each iteration.
+    Calling :c:func:`uv_idle_start` again on the active handle ``A`` leaves the
+    order unchanged. Stopping and restarting ``A`` makes it run first.
+
+
 .. important::
     libuv uses a thread pool to make asynchronous file I/O operations possible, but
     network I/O is **always** performed in a single thread, each loop's thread.
