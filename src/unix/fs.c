@@ -221,8 +221,19 @@ static struct timespec uv__fs_to_timespec(double time) {
   if (uv__isnan(time))
     return (struct timespec){UTIME_OMIT, UTIME_OMIT};
 
-  ts.tv_sec  = time;
-  ts.tv_nsec = (time - ts.tv_sec) * 1e9;
+  if (time >= (double)INT64_MAX) {
+    ts.tv_sec = INT64_MAX;
+    ts.tv_nsec = 0;
+    return ts;
+  }
+  if (time <= (double)INT64_MIN) {
+    ts.tv_sec = INT64_MIN;
+    ts.tv_nsec = 0;
+    return ts;
+  }
+
+  ts.tv_sec  = (time_t)time;
+  ts.tv_nsec = (long)((time - (double)ts.tv_sec) * 1e9);
 
   if (ts.tv_nsec < 0) {
     ts.tv_nsec += 1e9;
