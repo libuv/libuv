@@ -98,6 +98,9 @@ extern char **environ;
 
 static uv_once_t posix_spawn_init_once = UV_ONCE_INIT;
 static int posix_spawn_can_use_setsid;
+#if defined(__GLIBC__) && !defined(__UCLIBC__)
+static int posix_spawn_dup2_clears_cloexec = 1;
+#endif
 static volatile int posix_spawn_works;
 
 static struct uv__posix_spawn_fncs_s {
@@ -612,8 +615,16 @@ static void uv__spawn_init_posix_spawn(void) {
    * child with status 127 if any signal in the sigdefault set can't be reset,
    * such as SIGKILL. Use fork() there instead. */
   version = gnu_get_libc_version();
-  if (version[0] == '2' && version[1] == '.' && atoi(version + 2) < 24)
-    return;
+  if (version[0] == '2' && version[1] == '.') {
+    if (atoi(version + 2) < 24)
+      return;
+
+    /* Before glibc 2.29, posix_spawn_file_actions_adddup2(fd, fd) does not
+     * clear FD_CLOEXEC (BZ #23640). Fall back to fork() when a stdio fd is
+     * inherited at the same number so it does not close on exec. */
+    if (atoi(version + 2) < 29)
+      posix_spawn_dup2_clears_cloexec = 0;
+  }
 #endif
 
   /* Probe whether vfork()/clone(CLONE_VM) correctly shares the address space,
@@ -776,6 +787,17 @@ static int uv__spawn_set_posix_spawn_file_actions(
     if (err != 0)
       goto error;
   }
+
+#if defined(__GLIBC__) && !defined(__UCLIBC__)
+  if (!posix_spawn_dup2_clears_cloexec) {
+    for (fd = 0; fd < stdio_count; fd++) {
+      if (pipes[fd][1] == fd) {
+        err = ENOSYS;
+        goto error;
+      }
+    }
+  }
+#endif
 
   if (stdio_count > (int) ARRAY_SIZE(child_fds_storage)) {
     child_fds = uv__malloc(stdio_count * sizeof(*child_fds));

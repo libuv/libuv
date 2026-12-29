@@ -27,6 +27,7 @@
 # include <io.h>
 # define read _read
 #else
+# include <fcntl.h>
 # include <unistd.h>
 #endif
 
@@ -126,6 +127,13 @@ static int maybe_run_test(int argc, char **argv) {
     notify_parent_process();
     return 1;
   }
+
+#ifndef _WIN32
+  if (strcmp(argv[1], "spawn_helper_stdout_open") == 0) {
+    notify_parent_process();
+    return fcntl(STDOUT_FILENO, F_GETFD) != -1;
+  }
+#endif
 
   if (strcmp(argv[1], "spawn_helper2") == 0) {
     notify_parent_process();

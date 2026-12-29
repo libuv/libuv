@@ -1158,6 +1158,39 @@ TEST_IMPL(spawn_inherit_fd_nonblock_fails) {
   return spawn_inherit_nonblock(UV_INHERIT_FD, 1);
 }
 
+
+TEST_IMPL(spawn_inherit_cloexec_stdio) {
+  uv_stdio_container_t stdio[2];
+  int flags;
+  int r;
+
+  /* Embedders such as Node.js mark stdio close-on-exec. An inherited
+   * stdio fd must still be open in the child after exec. */
+  flags = fcntl(STDOUT_FILENO, F_GETFD);
+  ASSERT_GE(flags, 0);
+  ASSERT_OK(fcntl(STDOUT_FILENO, F_SETFD, flags | FD_CLOEXEC));
+
+  init_process_options("spawn_helper_stdout_open", exit_cb);
+  memset(stdio, 0, sizeof(stdio));
+  stdio[0].flags = UV_IGNORE;
+  stdio[1].flags = UV_INHERIT_FD;
+  stdio[1].data.fd = STDOUT_FILENO;
+  options.stdio = stdio;
+  options.stdio_count = 2;
+
+  r = uv_spawn(uv_default_loop(), &process, &options);
+  ASSERT_OK(r);
+  ASSERT_OK(uv_run(uv_default_loop(), UV_RUN_DEFAULT));
+  ASSERT_EQ(1, exit_cb_called);
+  ASSERT_EQ(1, close_cb_called);
+
+  r = fcntl(STDOUT_FILENO, F_SETFD, flags);
+  ASSERT_OK(r);
+
+  MAKE_VALGRIND_HAPPY(uv_default_loop());
+  return 0;
+}
+
 #endif
 
 
