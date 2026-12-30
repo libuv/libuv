@@ -2598,6 +2598,120 @@ TEST_IMPL(spawn_quoted_path) {
 #endif
 }
 
+TEST_IMPL(spawn_single_quote_in_path) {
+#ifndef _WIN32
+  RETURN_SKIP("Test for Windows");
+#else
+  char tmpdir[1024];
+  size_t tmpdir_size;
+  char dir_with_quote[1024];
+  char dst_exe[1024];
+  char path_env[2048];
+  char* env[2];
+  char* sep;
+  char* exe_name;
+  uv_fs_t req;
+  int r;
+
+  init_process_options("spawn_helper1", exit_cb);
+
+  exepath_size = sizeof(exepath) - 1;
+  ASSERT_OK(uv_exepath(exepath, &exepath_size));
+  exepath[exepath_size] = '\0';
+
+  tmpdir_size = sizeof(tmpdir);
+  ASSERT_OK(uv_os_tmpdir(tmpdir, &tmpdir_size));
+
+  sep = strrchr(exepath, '\\');
+  if (sep == NULL)
+    sep = strrchr(exepath, '/');
+  ASSERT_NOT_NULL(sep);
+  *sep = '\0';
+  exe_name = sep + 1;
+
+  /* Case 1: an unmatched leading single quote must not swallow the rest of
+   * PATH. */
+  r = snprintf(path_env, sizeof(path_env), "PATH='xyz:\\missing;%s", exepath);
+  ASSERT_GT(r, 0);
+  ASSERT_LT((size_t) r, sizeof(path_env));
+  env[0] = path_env;
+  env[1] = NULL;
+
+  options.env = env;
+  options.file = exe_name;
+  options.args[0] = exe_name;
+  options.cwd = tmpdir;
+
+  ASSERT_OK(uv_spawn(uv_default_loop(), &process, &options));
+  ASSERT_OK(uv_run(uv_default_loop(), UV_RUN_DEFAULT));
+  ASSERT_EQ(1, exit_cb_called);
+  ASSERT_EQ(1, close_cb_called);
+
+  /* Case 2: a trailing single quote is a literal directory character and must
+   * not be stripped. Keep exepath in PATH after dir_with_quote so shared
+   * builds can still locate uv.dll while using a unique executable name. */
+  r = snprintf(dir_with_quote,
+               sizeof(dir_with_quote),
+               "%s\\uv-sq-%lu'",
+               tmpdir,
+               (unsigned long) uv_os_getpid());
+  ASSERT_GT(r, 0);
+  ASSERT_LT((size_t) r, sizeof(dir_with_quote));
+
+  r = uv_fs_mkdir(NULL, &req, dir_with_quote, 0700, NULL);
+  uv_fs_req_cleanup(&req);
+  if (r != UV_EEXIST)
+    ASSERT_OK(r);
+
+  r = snprintf(dst_exe,
+               sizeof(dst_exe),
+               "%s\\spawn_sq_helper.exe",
+               dir_with_quote);
+  ASSERT_GT(r, 0);
+  ASSERT_LT((size_t) r, sizeof(dst_exe));
+
+  *sep = '\\';
+  r = uv_fs_copyfile(NULL, &req, exepath, dst_exe, 0, NULL);
+  uv_fs_req_cleanup(&req);
+  *sep = '\0';
+  ASSERT_OK(r);
+
+  r = snprintf(path_env,
+               sizeof(path_env),
+               "PATH=%s;%s",
+               dir_with_quote,
+               exepath);
+  ASSERT_GT(r, 0);
+  ASSERT_LT((size_t) r, sizeof(path_env));
+  env[0] = path_env;
+  env[1] = NULL;
+
+  exit_cb_called = 0;
+  close_cb_called = 0;
+  options.env = env;
+  options.file = "spawn_sq_helper.exe";
+  options.args[0] = "spawn_sq_helper.exe";
+  options.cwd = tmpdir;
+
+  r = uv_spawn(uv_default_loop(), &process, &options);
+  if (r == 0) {
+    ASSERT_OK(uv_run(uv_default_loop(), UV_RUN_DEFAULT));
+  }
+
+  uv_fs_unlink(NULL, &req, dst_exe, NULL);
+  uv_fs_req_cleanup(&req);
+  uv_fs_rmdir(NULL, &req, dir_with_quote, NULL);
+  uv_fs_req_cleanup(&req);
+
+  ASSERT_OK(r);
+  ASSERT_EQ(1, exit_cb_called);
+  ASSERT_EQ(1, close_cb_called);
+
+  MAKE_VALGRIND_HAPPY(uv_default_loop());
+  return 0;
+#endif
+}
+
 TEST_IMPL(spawn_exercise_sigchld_issue) {
   int r;
   int i;

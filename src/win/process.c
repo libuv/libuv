@@ -385,7 +385,7 @@ static WCHAR* search_path(const WCHAR *file,
       dir_start = dir_end;
 
       /* If path is quoted, find quote end */
-      if (*dir_start == L'"' || *dir_start == L'\'') {
+      if (*dir_start == L'"') {
         dir_end = wcschr(dir_start + 1, *dir_start);
         if (dir_end == NULL) {
           dir_end = wcschr(dir_start, L'\0');
@@ -406,12 +406,12 @@ static WCHAR* search_path(const WCHAR *file,
       dir_len = dir_end - dir_start;
 
       /* Adjust if the path is quoted. */
-      if (dir_path[0] == '"' || dir_path[0] == '\'') {
+      if (dir_path[0] == '"') {
         ++dir_path;
         --dir_len;
       }
 
-      if (dir_path[dir_len - 1] == '"' || dir_path[dir_len - 1] == '\'') {
+      if (dir_path[dir_len - 1] == '"') {
         --dir_len;
       }
 
