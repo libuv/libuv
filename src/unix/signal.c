@@ -394,6 +394,25 @@ static int uv__signal_start(uv_signal_t* handle,
    * time frame that handle->signum == 0.
    */
   if (signum == handle->signum) {
+    if (!!oneshot != !!(handle->flags & UV_SIGNAL_ONE_SHOT)) {
+      uv__signal_block_and_lock(&saved_sigmask);
+      RB_REMOVE(uv__signal_tree_s, &uv__signal_tree, handle);
+      first_handle = uv__signal_first_handle(signum);
+      if (first_handle == NULL || (first_handle->flags & UV_SIGNAL_ONE_SHOT)) {
+        err = uv__signal_register_handler(signum, oneshot);
+        if (err) {
+          RB_INSERT(uv__signal_tree_s, &uv__signal_tree, handle);
+          uv__signal_unlock_and_unblock(&saved_sigmask);
+          return err;
+        }
+      }
+      if (oneshot)
+        handle->flags |= UV_SIGNAL_ONE_SHOT;
+      else
+        handle->flags &= ~UV_SIGNAL_ONE_SHOT;
+      RB_INSERT(uv__signal_tree_s, &uv__signal_tree, handle);
+      uv__signal_unlock_and_unblock(&saved_sigmask);
+    }
     handle->signal_cb = signal_cb;
     return 0;
   }
