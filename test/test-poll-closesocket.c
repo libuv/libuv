@@ -24,11 +24,16 @@
 
 #include "uv.h"
 #include "task.h"
+#ifdef _WIN32
+#include "../src/uv-common.h"
+#endif
 
 #ifdef _WIN32
 static uv_os_sock_t sock;
 static uv_poll_t handle;
 static int close_cb_called = 0;
+static int slow_error_cb_called = 0;
+static int slow_error_status = 0;
 
 
 static void close_cb(uv_handle_t* h) {
@@ -48,6 +53,14 @@ static void poll_cb(uv_poll_t* h, int status, int events) {
   closesocket(sock);
   uv_close((uv_handle_t*) &handle, close_cb);
 
+}
+
+
+static void poll_slow_error_cb(uv_poll_t* h, int status, int events) {
+  ASSERT_PTR_EQ(h, &handle);
+  slow_error_cb_called++;
+  slow_error_status = status;
+  ASSERT_EQ(events, 0);
 }
 #endif
 
@@ -85,6 +98,54 @@ TEST_IMPL(poll_closesocket) {
   uv_run(uv_default_loop(), UV_RUN_DEFAULT);
 
   ASSERT_EQ(1, close_cb_called);
+
+  MAKE_VALGRIND_HAPPY(uv_default_loop());
+  return 0;
+#endif
+}
+
+
+TEST_IMPL(poll_slow_req_error) {
+#ifndef _WIN32
+  RETURN_SKIP("Test only relevant on Windows");
+#else
+  struct WSAData wsa_data;
+  int r;
+
+  r = WSAStartup(MAKEWORD(2, 2), &wsa_data);
+  ASSERT_OK(r);
+
+  sock = socket(AF_INET, SOCK_STREAM, 0);
+  ASSERT_NE(sock, INVALID_SOCKET);
+
+  r = uv_poll_init_socket(uv_default_loop(), &handle, sock);
+  ASSERT_OK(r);
+
+  /* Force slow poll mode and simulate poll_req_1 being in flight so
+   * uv_poll_start() submits poll_req_2. Use INVALID_SOCKET instead of a
+   * closed socket so select() returns WSAENOTSOCK without triggering
+   * STATUS_INVALID_HANDLE under strict handle checks. */
+  handle.flags |= UV_HANDLE_POLL_SLOW;
+  handle.socket = INVALID_SOCKET;
+  handle.poll_req_1.u.io.overlapped.Internal = 0;
+  handle.submitted_events_1 = UV_READABLE;
+  handle.poll_req_2.u.io.overlapped.Internal = 0;
+
+  r = uv_poll_start(&handle, UV_WRITABLE, poll_slow_error_cb);
+  ASSERT_OK(r);
+
+  uv_run(uv_default_loop(), UV_RUN_ONCE);
+
+  ASSERT_EQ(slow_error_cb_called, 1);
+  ASSERT_EQ(slow_error_status, UV_ENOTSOCK);
+  ASSERT_EQ(handle.poll_req_1.u.io.overlapped.Internal, 0);
+
+  handle.submitted_events_1 = 0;
+  uv_close((uv_handle_t*) &handle, close_cb);
+  uv_run(uv_default_loop(), UV_RUN_DEFAULT);
+
+  ASSERT_EQ(close_cb_called, 1);
+  closesocket(sock);
 
   MAKE_VALGRIND_HAPPY(uv_default_loop());
   return 0;

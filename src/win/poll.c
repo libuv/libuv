@@ -269,7 +269,7 @@ static DWORD WINAPI uv__slow_poll_thread_proc(void* arg) {
   r = select(1, (fd_set*) &rfds, (fd_set*) &wfds, (fd_set*) &efds, &timeout);
   if (r == SOCKET_ERROR) {
     /* Queue this req, reporting an error. */
-    SET_REQ_ERROR(&handle->poll_req_1, WSAGetLastError());
+    SET_REQ_ERROR(req, WSAGetLastError());
     POST_COMPLETION_FOR_REQ(handle->loop, req);
     return 0;
   }
