@@ -166,9 +166,122 @@ TEST_IMPL(pipe_sendmsg) {
   return 0;
 }
 
+
+static uv_pipe_t accepted_pipe;
+static int accept_after_stop_cb_called;
+
+
+static void read_stop_before_accept_cb(uv_stream_t* handle,
+                                       ssize_t nread,
+                                       const uv_buf_t* buf) {
+  uv_pipe_t* p;
+
+  p = (uv_pipe_t*) handle;
+  ASSERT_EQ(1, nread);
+  ASSERT_EQ(1, uv_pipe_pending_count(p));
+  ASSERT_EQ(UV_NAMED_PIPE, uv_pipe_pending_type(p));
+
+  ASSERT_OK(uv_read_stop(handle));
+  ASSERT_OK(uv_pipe_init(p->loop, &accepted_pipe, 0));
+  ASSERT_OK(uv_accept(handle, (uv_stream_t*) &accepted_pipe));
+  accept_after_stop_cb_called++;
+}
+
+
+static void noop_timer_cb(uv_timer_t* handle) {
+  (void) handle;
+}
+
+
+TEST_IMPL(pipe_accept_after_read_stop) {
+#if defined(NO_SEND_HANDLE_ON_PIPE)
+  RETURN_SKIP(NO_SEND_HANDLE_ON_PIPE);
+#endif
+  uv_loop_t* loop;
+  uv_pipe_t p;
+  uv_timer_t timer;
+  uv_metrics_t before;
+  uv_metrics_t after;
+  uv_buf_t buf;
+  struct msghdr msg;
+  struct cmsghdr* cmsg;
+  union {
+    struct cmsghdr hdr;
+    char buf[64];
+  } cmsg_buf;
+  int fds[2];
+  int send_fds[2];
+  int r;
+
+  loop = uv_default_loop();
+  ASSERT_OK(socketpair(AF_UNIX, SOCK_STREAM, 0, fds));
+  ASSERT_OK(socketpair(AF_UNIX, SOCK_STREAM, 0, send_fds));
+  ASSERT_OK(uv_pipe_init(loop, &p, 1));
+  ASSERT_OK(uv_pipe_open(&p, fds[1]));
+
+  buf = uv_buf_init("X", 1);
+  memset(&msg, 0, sizeof(msg));
+  memset(&cmsg_buf, 0, sizeof(cmsg_buf));
+  msg.msg_iov = (struct iovec*) &buf;
+  msg.msg_iovlen = 1;
+  msg.msg_control = cmsg_buf.buf;
+  msg.msg_controllen = CMSG_SPACE(sizeof(send_fds[0]));
+  ASSERT_GE(sizeof(cmsg_buf), msg.msg_controllen);
+
+  cmsg = CMSG_FIRSTHDR(&msg);
+  cmsg->cmsg_level = SOL_SOCKET;
+  cmsg->cmsg_type = SCM_RIGHTS;
+  cmsg->cmsg_len = CMSG_LEN(sizeof(send_fds[0]));
+  memcpy(CMSG_DATA(cmsg), &send_fds[0], sizeof(send_fds[0]));
+
+  ASSERT_OK(uv_read_start((uv_stream_t*) &p,
+                          alloc_cb,
+                          read_stop_before_accept_cb));
+
+  do
+    r = sendmsg(fds[0], &msg, 0);
+  while (r == -1 && errno == EINTR);
+  ASSERT_EQ(1, r);
+
+  /* Close the peer end so fds[1] stays readable at EOF after the first read. */
+  ASSERT_OK(close(fds[0]));
+
+  ASSERT_OK(uv_run(loop, UV_RUN_DEFAULT));
+  ASSERT_EQ(1, accept_after_stop_cb_called);
+
+  /* Keep the loop alive with a distant timer so UV_RUN_NOWAIT polls the
+   * backend. If uv_accept() wrongly re-armed POLLIN on the stopped IPC pipe,
+   * the EOF descriptor fires spurious events on every poll iteration.
+   */
+  ASSERT_OK(uv_timer_init(loop, &timer));
+  ASSERT_OK(uv_timer_start(&timer, noop_timer_cb, 60000, 0));
+
+  ASSERT_OK(uv_metrics_info(loop, &before));
+  ASSERT_NE(0, uv_run(loop, UV_RUN_NOWAIT));
+  ASSERT_OK(uv_metrics_info(loop, &after));
+  ASSERT_UINT64_EQ(before.events, after.events);
+  ASSERT_GT(uv_backend_timeout(loop), 0);
+
+  uv_close((uv_handle_t*) &timer, NULL);
+  uv_close((uv_handle_t*) &accepted_pipe, NULL);
+  uv_close((uv_handle_t*) &p, NULL);
+  ASSERT_OK(uv_run(loop, UV_RUN_DEFAULT));
+
+  ASSERT_OK(close(send_fds[0]));
+  ASSERT_OK(close(send_fds[1]));
+
+  MAKE_VALGRIND_HAPPY(loop);
+  return 0;
+}
+
 #else  /* !_WIN32 */
 
 TEST_IMPL(pipe_sendmsg) {
+  MAKE_VALGRIND_HAPPY(uv_default_loop());
+  return 0;
+}
+
+TEST_IMPL(pipe_accept_after_read_stop) {
   MAKE_VALGRIND_HAPPY(uv_default_loop());
   return 0;
 }

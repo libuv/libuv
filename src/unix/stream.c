@@ -593,7 +593,11 @@ done:
     }
   } else {
     server->accepted_fd = -1;
-    uv__io_start(server->loop, &server->io_watcher, POLLIN);
+    /* Only listening servers stop POLLIN while an accepted fd is pending.
+     * IPC pipes manage POLLIN through uv_read_start() and uv_read_stop().
+     */
+    if (uv__io_cb_get(&server->io_watcher) == UV__SERVER_IO)
+      uv__io_start(server->loop, &server->io_watcher, POLLIN);
   }
   return err;
 }
