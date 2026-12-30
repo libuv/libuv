@@ -555,14 +555,6 @@ static int uv__udp_set_membership4(uv_udp_t* handle,
   if (handle->flags & UV_HANDLE_IPV6)
     return UV_EINVAL;
 
-  /* If the socket is unbound, bind to inaddr_any. */
-  err = uv__udp_maybe_bind(handle,
-                           (const struct sockaddr*) &uv_addr_ip4_any_,
-                           sizeof(uv_addr_ip4_any_),
-                           UV_UDP_REUSEADDR);
-  if (err)
-    return uv_translate_sys_error(err);
-
   memset(&mreq, 0, sizeof mreq);
 
   if (interface_addr) {
@@ -585,6 +577,14 @@ static int uv__udp_set_membership4(uv_udp_t* handle,
     default:
       return UV_EINVAL;
   }
+
+  /* If the socket is unbound, bind to inaddr_any. */
+  err = uv__udp_maybe_bind(handle,
+                           (const struct sockaddr*) &uv_addr_ip4_any_,
+                           sizeof(uv_addr_ip4_any_),
+                           UV_UDP_REUSEADDR);
+  if (err)
+    return uv_translate_sys_error(err);
 
   if (setsockopt(handle->socket,
                  IPPROTO_IP,
@@ -610,14 +610,6 @@ int uv__udp_set_membership6(uv_udp_t* handle,
   if ((handle->flags & UV_HANDLE_BOUND) && !(handle->flags & UV_HANDLE_IPV6))
     return UV_EINVAL;
 
-  err = uv__udp_maybe_bind(handle,
-                           (const struct sockaddr*) &uv_addr_ip6_any_,
-                           sizeof(uv_addr_ip6_any_),
-                           UV_UDP_REUSEADDR);
-
-  if (err)
-    return uv_translate_sys_error(err);
-
   memset(&mreq, 0, sizeof(mreq));
 
   if (interface_addr) {
@@ -640,6 +632,14 @@ int uv__udp_set_membership6(uv_udp_t* handle,
   default:
     return UV_EINVAL;
   }
+
+  err = uv__udp_maybe_bind(handle,
+                           (const struct sockaddr*) &uv_addr_ip6_any_,
+                           sizeof(uv_addr_ip6_any_),
+                           UV_UDP_REUSEADDR);
+
+  if (err)
+    return uv_translate_sys_error(err);
 
   if (setsockopt(handle->socket,
                  IPPROTO_IPV6,
@@ -665,14 +665,6 @@ static int uv__udp_set_source_membership4(uv_udp_t* handle,
   if (handle->flags & UV_HANDLE_IPV6)
     return UV_EINVAL;
 
-  /* If the socket is unbound, bind to inaddr_any. */
-  err = uv__udp_maybe_bind(handle,
-                           (const struct sockaddr*) &uv_addr_ip4_any_,
-                           sizeof(uv_addr_ip4_any_),
-                           UV_UDP_REUSEADDR);
-  if (err)
-    return uv_translate_sys_error(err);
-
   memset(&mreq, 0, sizeof(mreq));
 
   if (interface_addr != NULL) {
@@ -692,6 +684,14 @@ static int uv__udp_set_source_membership4(uv_udp_t* handle,
     optname = IP_DROP_SOURCE_MEMBERSHIP;
   else
     return UV_EINVAL;
+
+  /* If the socket is unbound, bind to inaddr_any. */
+  err = uv__udp_maybe_bind(handle,
+                           (const struct sockaddr*) &uv_addr_ip4_any_,
+                           sizeof(uv_addr_ip4_any_),
+                           UV_UDP_REUSEADDR);
+  if (err)
+    return uv_translate_sys_error(err);
 
   if (setsockopt(handle->socket,
                  IPPROTO_IP,
@@ -721,14 +721,6 @@ int uv__udp_set_source_membership6(uv_udp_t* handle,
   if ((handle->flags & UV_HANDLE_BOUND) && !(handle->flags & UV_HANDLE_IPV6))
     return UV_EINVAL;
 
-  err = uv__udp_maybe_bind(handle,
-                           (const struct sockaddr*) &uv_addr_ip6_any_,
-                           sizeof(uv_addr_ip6_any_),
-                           UV_UDP_REUSEADDR);
-
-  if (err)
-    return uv_translate_sys_error(err);
-
   memset(&mreq, 0, sizeof(mreq));
 
   if (interface_addr != NULL) {
@@ -749,6 +741,14 @@ int uv__udp_set_source_membership6(uv_udp_t* handle,
     optname = MCAST_LEAVE_SOURCE_GROUP;
   else
     return UV_EINVAL;
+
+  err = uv__udp_maybe_bind(handle,
+                           (const struct sockaddr*) &uv_addr_ip6_any_,
+                           sizeof(uv_addr_ip6_any_),
+                           UV_UDP_REUSEADDR);
+
+  if (err)
+    return uv_translate_sys_error(err);
 
   if (setsockopt(handle->socket,
                  IPPROTO_IPV6,
