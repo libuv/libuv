@@ -2343,7 +2343,7 @@ uint64_t uv_get_available_memory(void) {
     return 0;
 
   constrained = uv__get_cgroup_constrained_memory(buf);
-  if (constrained == 0)
+  if (constrained == 0 || constrained == UINT64_MAX)
     return uv_get_free_memory();
 
   total = uv_get_total_memory();
