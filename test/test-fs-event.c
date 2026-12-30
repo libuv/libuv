@@ -1236,7 +1236,7 @@ TEST_IMPL(fs_event_watch_file_twice) {
   return 0;
 }
 
-TEST_IMPL(fs_event_watch_file_current_dir) {
+static int watch_file_in_current_dir(const char* path) {
 #if defined(NO_FS_EVENTS)
   RETURN_SKIP(NO_FS_EVENTS);
 #endif
@@ -1259,12 +1259,8 @@ TEST_IMPL(fs_event_watch_file_current_dir) {
 
   r = uv_fs_event_init(loop, &fs_event);
   ASSERT_OK(r);
-  r = uv_fs_event_start(&fs_event,
-                        fs_event_cb_file_current_dir,
-                        "watch_file",
-                        0);
+  r = uv_fs_event_start(&fs_event, fs_event_cb_file_current_dir, path, 0);
   ASSERT_OK(r);
-
 
   r = uv_timer_init(loop, &timer);
   ASSERT_OK(r);
@@ -1291,7 +1287,28 @@ TEST_IMPL(fs_event_watch_file_current_dir) {
   return 0;
 }
 
+
+TEST_IMPL(fs_event_watch_file_current_dir) {
+  return watch_file_in_current_dir("watch_file");
+}
+
+
 #ifdef _WIN32
+TEST_IMPL(fs_event_watch_file_drive_relative) {
+  char cwd[1024];
+  char path[] = "?:watch_file";
+  size_t size;
+
+  size = sizeof(cwd);
+  ASSERT_OK(uv_cwd(cwd, &size));
+  if (size < 3 || cwd[1] != ':' || cwd[2] != '\\')
+    RETURN_SKIP("Current directory is not on a drive letter.");
+
+  path[0] = cwd[0];
+  return watch_file_in_current_dir(path);
+}
+
+
 TEST_IMPL(fs_event_watch_file_root_dir) {
   uv_loop_t* loop;
   int r;
