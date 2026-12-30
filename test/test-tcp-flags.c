@@ -26,6 +26,25 @@
 #include <stdlib.h>
 
 
+#ifdef _WIN32
+static void assert_keepalive_off(uv_tcp_t* handle) {
+  uv_os_fd_t fd;
+  DWORD opt;
+  int optlen;
+
+  ASSERT_OK(uv_fileno((const uv_handle_t*) handle, &fd));
+  opt = 1;
+  optlen = sizeof(opt);
+  ASSERT_OK(getsockopt((SOCKET) fd,
+                       SOL_SOCKET,
+                       SO_KEEPALIVE,
+                       (char*) &opt,
+                       &optlen));
+  ASSERT_EQ(opt, 0);
+}
+#endif
+
+
 TEST_IMPL(tcp_flags) {
   uv_loop_t* loop;
   uv_tcp_t handle;
@@ -48,6 +67,9 @@ TEST_IMPL(tcp_flags) {
 
   r = uv_tcp_keepalive(&handle, 1, 0);
   ASSERT_EQ(r, UV_EINVAL);
+#ifdef _WIN32
+  assert_keepalive_off(&handle);
+#endif
 
   r = uv_tcp_keepalive_ex(&handle, 1, 60, 60, 60);
   ASSERT_OK(r);
@@ -57,12 +79,21 @@ TEST_IMPL(tcp_flags) {
 
   r = uv_tcp_keepalive_ex(&handle, 1, 0, 10, 10);
   ASSERT_EQ(r, UV_EINVAL);
+#ifdef _WIN32
+  assert_keepalive_off(&handle);
+#endif
 
   r = uv_tcp_keepalive_ex(&handle, 1, 10, 0, 10);
   ASSERT_EQ(r, UV_EINVAL);
+#ifdef _WIN32
+  assert_keepalive_off(&handle);
+#endif
 
   r = uv_tcp_keepalive_ex(&handle, 1, 10, 10, 0);
   ASSERT_EQ(r, UV_EINVAL);
+#ifdef _WIN32
+  assert_keepalive_off(&handle);
+#endif
 
   uv_close((uv_handle_t*)&handle, NULL);
 
