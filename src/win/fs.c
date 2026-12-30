@@ -2506,27 +2506,31 @@ static void fs__sendfile(uv_fs_t* req) {
   }
 
   if (result_offset == -1) {
-    result = -1;
-  } else {
-    while (length > 0) {
-      n = _read(fd_in, buf, length < buf_size ? length : buf_size);
-      if (n == 0) {
-        break;
-      } else if (n == -1) {
-        result = -1;
-        break;
-      }
+    SET_REQ_WIN32_ERROR(req, _doserrno);
+    uv__free(buf);
+    return;
+  }
 
-      length -= n;
-
-      n = _write(fd_out, buf, n);
-      if (n == -1) {
-        result = -1;
-        break;
-      }
-
-      result += n;
+  while (length > 0) {
+    n = _read(fd_in, buf, length < buf_size ? length : buf_size);
+    if (n == 0) {
+      break;
+    } else if (n == -1) {
+      SET_REQ_WIN32_ERROR(req, _doserrno);
+      uv__free(buf);
+      return;
     }
+
+    length -= n;
+
+    n = _write(fd_out, buf, n);
+    if (n == -1) {
+      SET_REQ_WIN32_ERROR(req, _doserrno);
+      uv__free(buf);
+      return;
+    }
+
+    result += n;
   }
 
   uv__free(buf);

@@ -1477,6 +1477,52 @@ TEST_FS_IMPL(fs_sendfile_pipe) {
 }
 
 
+TEST_FS_IMPL(fs_sendfile_error) {
+#ifndef _WIN32
+  RETURN_SKIP("Windows-only test.");
+#else
+  uv_fs_t req;
+  int fd_in;
+  int fd_out;
+  int fd_rdonly;
+  int r;
+
+  unlink("test_file");
+  unlink("test_file2");
+
+  fd_in = open("test_file", UV_FS_O_RDWR | UV_FS_O_CREAT | UV_FS_O_TRUNC,
+               S_IWUSR | S_IRUSR);
+  ASSERT_NE(fd_in, -1);
+  ASSERT_EQ(5, write(fd_in, "hello", 5));
+
+  fd_out = open("test_file2", UV_FS_O_WRONLY | UV_FS_O_CREAT | UV_FS_O_TRUNC,
+                S_IWUSR | S_IRUSR);
+  ASSERT_NE(fd_out, -1);
+
+  /* Negative offset (< -1) must return UV_EINVAL, not -1 or assert. */
+  r = uv_fs_sendfile(NULL, &req, fd_out, fd_in, -2, 5, NULL);
+  ASSERT_EQ(r, UV_EINVAL);
+  ASSERT_EQ(req.result, UV_EINVAL);
+  uv_fs_req_cleanup(&req);
+
+  /* Writing to a read-only fd must return a translated UV error, not -1. */
+  fd_rdonly = open("test_file2", UV_FS_O_RDONLY);
+  ASSERT_NE(fd_rdonly, -1);
+  r = uv_fs_sendfile(NULL, &req, fd_rdonly, fd_in, 0, 5, NULL);
+  ASSERT_EQ(r, UV_EPERM);
+  ASSERT_EQ(req.result, r);
+  uv_fs_req_cleanup(&req);
+
+  close(fd_rdonly);
+  close(fd_out);
+  close(fd_in);
+  unlink("test_file");
+  unlink("test_file2");
+  return 0;
+#endif
+}
+
+
 TEST_FS_IMPL(fs_mkdtemp) {
   int r;
   const char* path_template = "test_dir_XXXXXX";
