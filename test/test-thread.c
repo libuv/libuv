@@ -292,6 +292,11 @@ TEST_IMPL(thread_stack_size_explicit) {
                                 thread_check_stack, &options));
   ASSERT_OK(uv_thread_join(&thread));
 
+  /* Rounding up to a page boundary must not wrap around. */
+  options.stack_size = SIZE_MAX;
+  ASSERT_EQ(UV_EINVAL, uv_thread_create_ex(&thread, &options,
+                                           thread_check_stack, &options));
+
   return 0;
 }
 

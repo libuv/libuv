@@ -160,6 +160,10 @@ int uv_thread_create_ex(uv_thread_t* tid,
     stack_size = uv__thread_stack_size();
   } else {
     pagesize = (size_t)getpagesize();
+    /* Don't let the rounding below wrap around to a small number. */
+    if (stack_size > SIZE_MAX - (pagesize - 1))
+      return UV_EINVAL;
+
     /* Round up to the nearest page boundary. */
     stack_size = (stack_size + pagesize - 1) &~ (pagesize - 1);
     min_stack_size = uv__min_stack_size();
