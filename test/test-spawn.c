@@ -1931,6 +1931,76 @@ TEST_IMPL(spawn_with_an_odd_path) {
 }
 
 
+/* An executable must be found when its path is MAX_PATH or longer, also when
+ * the host process is not longPathAware. */
+TEST_IMPL(spawn_long_path) {
+  static const char prefix[] = "\\\\?\\";
+  char system_dir[MAX_PATH];
+  char source[MAX_PATH + 16];
+  char dirs[3][1024];
+  char target[1024];
+  char part[101];
+  char* cwd;
+  size_t len;
+  uv_fs_t req;
+  DWORD system_dir_len;
+  int i;
+  int r;
+
+  system_dir_len = GetSystemDirectoryA(system_dir, sizeof(system_dir));
+  ASSERT_GT(system_dir_len, 0);
+  ASSERT_LT(system_dir_len, sizeof(system_dir));
+  snprintf(source, sizeof(source), "%s\\cmd.exe", system_dir);
+
+  memset(part, 'd', sizeof(part) - 1);
+  part[sizeof(part) - 1] = '\0';
+
+  /* Only the prefixed form is sure to work for creating the directories. */
+  memcpy(target, prefix, sizeof(prefix));
+  cwd = target + sizeof(prefix) - 1;
+  len = 512;
+  ASSERT_OK(uv_cwd(cwd, &len));
+
+  for (i = 0; i < 3; i++) {
+    strcat(target, "\\");
+    strcat(target, part);
+    strcpy(dirs[i], target);
+    r = uv_fs_mkdir(NULL, &req, dirs[i], 0700, NULL);
+    ASSERT(r == 0 || r == UV_EEXIST);
+    uv_fs_req_cleanup(&req);
+  }
+
+  strcat(target, "\\x.exe");
+  ASSERT_OK(uv_fs_copyfile(NULL, &req, source, target, 0, NULL));
+  uv_fs_req_cleanup(&req);
+
+  /* exit_cb expects exit code 1. */
+  init_process_options("", exit_cb);
+  ASSERT_GE(strlen(cwd), MAX_PATH);
+  options.file = cwd;
+  options.args[0] = "x.exe";
+  options.args[1] = "/c";
+  options.args[2] = "exit 1";
+  options.args[3] = NULL;
+
+  ASSERT_OK(uv_spawn(uv_default_loop(), &process, &options));
+  ASSERT_OK(uv_run(uv_default_loop(), UV_RUN_DEFAULT));
+
+  ASSERT_EQ(1, exit_cb_called);
+  ASSERT_EQ(1, close_cb_called);
+
+  ASSERT_OK(uv_fs_unlink(NULL, &req, target, NULL));
+  uv_fs_req_cleanup(&req);
+  for (i = 2; i >= 0; i--) {
+    ASSERT_OK(uv_fs_rmdir(NULL, &req, dirs[i], NULL));
+    uv_fs_req_cleanup(&req);
+  }
+
+  MAKE_VALGRIND_HAPPY(uv_default_loop());
+  return 0;
+}
+
+
 TEST_IMPL(spawn_no_path) {
   char* env[1];
   WCHAR* old_path = NULL;
