@@ -203,3 +203,97 @@ TEST_IMPL(udp_multicast_join) {
   MAKE_VALGRIND_HAPPY(uv_default_loop());
   return 0;
 }
+
+
+#ifndef _WIN32
+TEST_IMPL(udp_multicast_invalid_args) {
+  uv_loop_t* loop;
+  uv_udp_t h4;
+  uv_udp_t h6;
+  uv_os_fd_t fd;
+  struct sockaddr_in addr4;
+  struct sockaddr_in6 addr6;
+  int r;
+
+  loop = uv_default_loop();
+
+  ASSERT_OK(uv_udp_init(loop, &h4));
+  r = uv_udp_set_membership(&h4, MULTICAST_ADDR, "invalid", UV_JOIN_GROUP);
+  ASSERT_EQ(UV_EINVAL, r);
+  ASSERT_EQ(UV_EBADF, uv_fileno((const uv_handle_t*) &h4, &fd));
+
+  r = uv_udp_set_membership(&h4, MULTICAST_ADDR, NULL, (uv_membership) 99);
+  ASSERT_EQ(UV_EINVAL, r);
+  ASSERT_EQ(UV_EBADF, uv_fileno((const uv_handle_t*) &h4, &fd));
+
+#if !defined(__OpenBSD__) &&                                        \
+    !defined(__NetBSD__) &&                                         \
+    !defined(__ANDROID__) &&                                        \
+    !defined(__DragonFly__) &&                                      \
+    !defined(__GNU__) &&                                            \
+    !defined(QNX_IOPKT)
+  r = uv_udp_set_source_membership(&h4,
+                                   MULTICAST_ADDR,
+                                   "invalid",
+                                   "127.0.0.1",
+                                   UV_JOIN_GROUP);
+  ASSERT_EQ(UV_EINVAL, r);
+  ASSERT_EQ(UV_EBADF, uv_fileno((const uv_handle_t*) &h4, &fd));
+
+  r = uv_udp_set_source_membership(&h4,
+                                   MULTICAST_ADDR,
+                                   NULL,
+                                   "127.0.0.1",
+                                   (uv_membership) 99);
+  ASSERT_EQ(UV_EINVAL, r);
+  ASSERT_EQ(UV_EBADF, uv_fileno((const uv_handle_t*) &h4, &fd));
+#endif
+
+  if (can_ipv6()) {
+    ASSERT_OK(uv_ip6_addr("::1", 0, &addr6));
+    ASSERT_OK(uv_udp_bind(&h4, (const struct sockaddr*) &addr6, 0));
+
+    ASSERT_OK(uv_udp_init(loop, &h6));
+    r = uv_udp_set_membership(&h6, "ff02::1", "invalid", UV_JOIN_GROUP);
+    ASSERT_EQ(UV_EINVAL, r);
+    ASSERT_EQ(UV_EBADF, uv_fileno((const uv_handle_t*) &h6, &fd));
+
+    r = uv_udp_set_membership(&h6, "ff02::1", NULL, (uv_membership) 99);
+    ASSERT_EQ(UV_EINVAL, r);
+    ASSERT_EQ(UV_EBADF, uv_fileno((const uv_handle_t*) &h6, &fd));
+
+#if !defined(__OpenBSD__) &&                                        \
+    !defined(__NetBSD__) &&                                         \
+    !defined(__ANDROID__) &&                                        \
+    !defined(__DragonFly__) &&                                      \
+    !defined(__GNU__) &&                                            \
+    !defined(QNX_IOPKT)
+    r = uv_udp_set_source_membership(&h6,
+                                     "ff02::1",
+                                     "invalid",
+                                     "::1",
+                                     UV_JOIN_GROUP);
+    ASSERT_EQ(UV_EINVAL, r);
+    ASSERT_EQ(UV_EBADF, uv_fileno((const uv_handle_t*) &h6, &fd));
+
+    r = uv_udp_set_source_membership(&h6,
+                                     "ff02::1",
+                                     NULL,
+                                     "::1",
+                                     (uv_membership) 99);
+    ASSERT_EQ(UV_EINVAL, r);
+    ASSERT_EQ(UV_EBADF, uv_fileno((const uv_handle_t*) &h6, &fd));
+#endif
+
+    ASSERT_OK(uv_ip4_addr("127.0.0.1", 0, &addr4));
+    ASSERT_OK(uv_udp_bind(&h6, (const struct sockaddr*) &addr4, 0));
+    uv_close((uv_handle_t*) &h6, NULL);
+  }
+
+  uv_close((uv_handle_t*) &h4, NULL);
+  ASSERT_OK(uv_run(loop, UV_RUN_DEFAULT));
+
+  MAKE_VALGRIND_HAPPY(loop);
+  return 0;
+}
+#endif
