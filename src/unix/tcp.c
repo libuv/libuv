@@ -496,14 +496,14 @@ int uv__tcp_keepalive(int fd,
                       unsigned int idle,
                       unsigned int intvl,
                       unsigned int cnt) {
+  if (on && (idle < 1 || intvl < 1 || cnt < 1))
+    return UV_EINVAL;
+
   if (setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &on, sizeof(on)))
     return UV__ERR(errno);
 
   if (!on)
     return 0;
-
-  if (idle < 1 || intvl < 1 || cnt < 1)
-    return UV_EINVAL;
 
 #ifdef __sun
   /* The implementation of TCP keep-alive on Solaris/SmartOS is a bit unusual
