@@ -484,6 +484,8 @@ int uv__udp_bind(uv_udp_t* handle,
       return err;
     fd = err;
     handle->io_watcher.fd = fd;
+    if (addr->sa_family == AF_INET6)
+      handle->flags |= UV_HANDLE_IPV6;
   }
 
   if (flags & UV_UDP_LINUX_RECVERR) {
@@ -525,9 +527,6 @@ int uv__udp_bind(uv_udp_t* handle,
       err = UV_EINVAL;
     return err;
   }
-
-  if (addr->sa_family == AF_INET6)
-    handle->flags |= UV_HANDLE_IPV6;
 
   handle->flags |= UV_HANDLE_BOUND;
   return 0;
@@ -977,6 +976,9 @@ int uv__udp_init_ex(uv_loop_t* loop,
   uv__queue_init(&handle->write_queue);
   uv__queue_init(&handle->write_completed_queue);
 
+  if (domain == AF_INET6)
+    handle->flags |= UV_HANDLE_IPV6;
+
   return 0;
 }
 
@@ -991,6 +993,8 @@ int uv_udp_using_recvmmsg(const uv_udp_t* handle) {
 
 
 int uv_udp_open_ex(uv_udp_t* handle, uv_os_sock_t sock, unsigned int flags) {
+  union uv__sockaddr s;
+  socklen_t slen;
   int err;
 
   /* Check for bad flags. */
@@ -1023,6 +1027,11 @@ int uv_udp_open_ex(uv_udp_t* handle, uv_os_sock_t sock, unsigned int flags) {
   handle->io_watcher.fd = sock;
   if (uv__udp_is_connected(handle))
     handle->flags |= UV_HANDLE_UDP_CONNECTED;
+
+  memset(&s, 0, sizeof(s));
+  slen = sizeof(s);
+  if (getsockname(sock, &s.addr, &slen) == 0 && s.addr.sa_family == AF_INET6)
+    handle->flags |= UV_HANDLE_IPV6;
 
   return 0;
 }

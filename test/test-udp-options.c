@@ -111,6 +111,77 @@ TEST_IMPL(udp_options6) {
 }
 
 
+#ifndef _WIN32
+static void check_options6(uv_udp_t* h) {
+  uv_os_fd_t fd;
+  socklen_t len;
+  int hops;
+  int loop;
+
+  ASSERT_OK(uv_udp_set_ttl(h, 7));
+  ASSERT_OK(uv_udp_set_multicast_ttl(h, 8));
+  ASSERT_OK(uv_udp_set_multicast_loop(h, 0));
+  ASSERT_OK(uv_fileno((uv_handle_t*) h, &fd));
+
+  len = sizeof(hops);
+  ASSERT_OK(getsockopt(fd, IPPROTO_IPV6, IPV6_UNICAST_HOPS, &hops, &len));
+  ASSERT_EQ(7, hops);
+
+  len = sizeof(hops);
+  ASSERT_OK(getsockopt(fd, IPPROTO_IPV6, IPV6_MULTICAST_HOPS, &hops, &len));
+  ASSERT_EQ(8, hops);
+
+  len = sizeof(loop);
+  ASSERT_OK(getsockopt(fd, IPPROTO_IPV6, IPV6_MULTICAST_LOOP, &loop, &len));
+  ASSERT_OK(loop);
+}
+
+
+TEST_IMPL(udp_options6_unbound) {
+  struct sockaddr_in6 addr;
+  uv_loop_t* loop;
+  uv_udp_t h;
+  uv_udp_t h2;
+  uv_udp_t h3;
+  int namelen;
+  int fd;
+
+  if (!can_ipv6())
+    RETURN_SKIP("IPv6 not supported");
+
+  loop = uv_default_loop();
+
+  ASSERT_OK(uv_udp_init_ex(loop, &h, AF_INET6));
+  check_options6(&h);
+  uv_close((uv_handle_t*) &h, NULL);
+
+  fd = socket(AF_INET6, SOCK_DGRAM, 0);
+  ASSERT_GE(fd, 0);
+  ASSERT_OK(uv_udp_init(loop, &h2));
+  ASSERT_OK(uv_udp_open(&h2, fd));
+  check_options6(&h2);
+
+  /* A failed bind leaves an open socket behind. */
+  ASSERT_OK(uv_ip6_addr("::1", 0, &addr));
+  ASSERT_OK(uv_udp_bind(&h2, (const struct sockaddr*) &addr, 0));
+  namelen = sizeof(addr);
+  ASSERT_OK(uv_udp_getsockname(&h2, (struct sockaddr*) &addr, &namelen));
+  ASSERT_OK(uv_udp_init(loop, &h3));
+  ASSERT_EQ(UV_EADDRINUSE,
+            uv_udp_bind(&h3, (const struct sockaddr*) &addr, 0));
+  check_options6(&h3);
+
+  uv_close((uv_handle_t*) &h2, NULL);
+  uv_close((uv_handle_t*) &h3, NULL);
+
+  ASSERT_OK(uv_run(loop, UV_RUN_DEFAULT));
+
+  MAKE_VALGRIND_HAPPY(loop);
+  return 0;
+}
+#endif
+
+
 TEST_IMPL(udp_no_autobind) {
   uv_loop_t* loop;
   uv_udp_t h;
