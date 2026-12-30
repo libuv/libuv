@@ -348,3 +348,30 @@ TEST_IMPL(udp_send_unix) {
   return 0;
 }
 #endif
+
+#ifdef _WIN32
+TEST_IMPL(udp_open_reuseport) {
+  uv_udp_t client;
+  uv_os_sock_t sock;
+  int r;
+
+  startup();
+  sock = create_udp_socket();
+
+  r = uv_udp_init(uv_default_loop(), &client);
+  ASSERT_OK(r);
+
+  r = uv_udp_open_ex(&client, sock, UV_UDP_REUSEPORT);
+  ASSERT_EQ(r, UV_ENOTSUP);
+
+  /* The rejected open must not adopt the socket or mutate the handle. */
+  r = uv_udp_open_ex(&client, sock, 0);
+  ASSERT_OK(r);
+
+  uv_close((uv_handle_t*) &client, NULL);
+  uv_run(uv_default_loop(), UV_RUN_DEFAULT);
+
+  MAKE_VALGRIND_HAPPY(uv_default_loop());
+  return 0;
+}
+#endif

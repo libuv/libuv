@@ -914,6 +914,12 @@ int uv_udp_open_ex(uv_udp_t* handle, uv_os_sock_t sock, unsigned int flags) {
   if (flags & ~(UV_UDP_REUSEADDR | UV_UDP_REUSEPORT))
     return UV_EINVAL;
 
+  /* There is no SO_REUSEPORT on Windows, Windows only knows SO_REUSEADDR.
+   * so we just return an error directly when UV_UDP_REUSEPORT is requested
+   * for binding the socket. */
+  if (flags & UV_UDP_REUSEPORT)
+    return UV_ENOTSUP;
+
   /* Detect the address family of the socket. */
   opt_len = (int) sizeof protocol_info;
   if (getsockopt(sock,
@@ -930,12 +936,6 @@ int uv_udp_open_ex(uv_udp_t* handle, uv_os_sock_t sock, unsigned int flags) {
                            protocol_info.iAddressFamily);
   if (err)
     return uv_translate_sys_error(err);
-
-  /* There is no SO_REUSEPORT on Windows, Windows only knows SO_REUSEADDR.
-   * so we just return an error directly when UV_UDP_REUSEPORT is requested
-   * for binding the socket. */
-  if (flags & UV_UDP_REUSEPORT)
-    return UV_ENOTSUP;
 
   if (flags & UV_UDP_REUSEADDR) {
     DWORD yes = 1;

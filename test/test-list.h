@@ -219,6 +219,9 @@ TEST_DECLARE   (udp_open)
 TEST_DECLARE   (udp_open_twice)
 TEST_DECLARE   (udp_open_bound)
 TEST_DECLARE   (udp_open_connect)
+#ifdef _WIN32
+TEST_DECLARE   (udp_open_reuseport)
+#endif
 TEST_DECLARE   (udp_recv_in_a_row)
 TEST_DECLARE   (udp_reuseport)
 #ifndef _WIN32
@@ -944,6 +947,9 @@ TASK_LIST_START
   TEST_ENTRY  (udp_open_twice)
   TEST_ENTRY  (udp_open_bound)
   TEST_ENTRY  (udp_open_connect)
+#ifdef _WIN32
+  TEST_ENTRY  (udp_open_reuseport)
+#endif
 #ifndef _WIN32
   TEST_ENTRY  (udp_send_unix)
 #endif
