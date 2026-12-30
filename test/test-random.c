@@ -81,6 +81,7 @@ TEST_IMPL(random_sync) {
 
   ASSERT_EQ(UV_EINVAL, uv_random(NULL, NULL, buf, sizeof(buf), -1, NULL));
   ASSERT_EQ(UV_E2BIG, uv_random(NULL, NULL, buf, -1, -1, NULL));
+  ASSERT_EQ(UV_ENOSYS, uv_replace_entropy_source(NULL, NULL));
 
   memset(buf, 0, sizeof(buf));
   ASSERT_OK(uv_random(NULL, NULL, buf, sizeof(buf), 0, NULL));

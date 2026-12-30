@@ -46,6 +46,13 @@ Data types
         Replacement function for :man:`free(3)`.
         See :c:func:`uv_replace_allocator`.
 
+.. c:type:: int (*uv_entropy_source_func)(void* buf, size_t buflen, void* arg)
+
+        Source of random bytes for :c:func:`uv_random`.
+        See :c:func:`uv_replace_entropy_source`.
+
+        .. versionadded:: 1.54.0
+
 .. c:type::  void (*uv_random_cb)(uv_random_t* req, int status, void* buf, size_t buflen)
 
     Callback passed to :c:func:`uv_random`. `status` is non-zero in case of
@@ -272,6 +279,24 @@ API
                  the previous allocator, or that they are compatible.
 
     .. warning:: Allocator must be thread-safe.
+
+.. c:function:: int uv_replace_entropy_source(uv_entropy_source_func source_func, void* arg)
+
+    .. versionadded:: 1.54.0
+
+    Set the source of random bytes for :c:func:`uv_random`. `source_func` must
+    fill `buf` with `buflen` random bytes and return 0 on success or a UV_E*
+    error code on failure. `arg` is passed to it on every call. It's never
+    asked for more than 256 bytes at a time, the same limit as
+    ``getentropy()``.
+
+    Pass `NULL` as `source_func` to remove the source, after which
+    :c:func:`uv_random` returns `UV_ENOSYS`.
+
+    This function is currently only implemented on FreeRTOS, which has no
+    source of random bytes of its own. Other platforms return `UV_ENOSYS`.
+
+    .. warning:: `source_func` must be thread-safe.
 
 .. c:function:: void uv_library_shutdown(void);
 
@@ -900,6 +925,8 @@ API
     - AIX: `/dev/random`.
     - IBM i: `/dev/urandom`.
     - Other UNIX: `/dev/urandom` after reading from `/dev/random` once.
+    - FreeRTOS: the function set with :c:func:`uv_replace_entropy_source`.
+      Only the synchronous version is supported.
 
     :returns: 0 on success, or an error code < 0 on failure. The contents of
         `buf` is undefined after an error.

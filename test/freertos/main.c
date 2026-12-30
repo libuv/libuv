@@ -381,6 +381,61 @@ static void test_unsupported(void) {
   ASSERT_OK(uv_loop_close(&loop));
 }
 
+/* Stands in for the entropy source of a board. Like getentropy(), it rejects
+ * requests for more than 256 bytes. The bytes count up from the counter in
+ * `arg` across calls, so the test can tell that every byte was written exactly
+ * once.
+ */
+static int counting_source(void* buf, size_t buflen, void* arg) {
+  unsigned char* next;
+  unsigned char* bytes;
+
+  if (buflen > 256)
+    return UV_EIO;
+
+  for (next = arg, bytes = buf; buflen > 0; buflen--)
+    *bytes++ = (*next)++;
+
+  return 0;
+}
+
+static int failing_source(void* buf, size_t buflen, void* arg) {
+  return UV_EIO;
+}
+
+static void random_cb(uv_random_t* req, int status, void* buf, size_t len) {
+  FAIL("random_cb called");
+}
+
+static void test_random(void) {
+  unsigned char buf[600];
+  uv_random_t req;
+  unsigned char next;
+  uv_loop_t loop;
+  size_t i;
+
+  ASSERT_EQ(uv_random(NULL, NULL, buf, sizeof(buf), -1, NULL), UV_EINVAL);
+  ASSERT_EQ(uv_random(NULL, NULL, buf, -1, 0, NULL), UV_E2BIG);
+  ASSERT_EQ(uv_random(NULL, NULL, buf, sizeof(buf), 0, NULL), UV_ENOSYS);
+
+  next = 42;
+  ASSERT_OK(uv_replace_entropy_source(counting_source, &next));
+  ASSERT_OK(uv_random(NULL, NULL, buf, sizeof(buf), 0, NULL));
+  for (i = 0; i < sizeof(buf); i++)
+    ASSERT_EQ(buf[i], (unsigned char) (42 + i));
+
+  ASSERT_OK(uv_loop_init(&loop));
+  ASSERT_EQ(uv_random(&loop, &req, buf, sizeof(buf), 0, random_cb),
+            UV_ENOTSUP);
+  ASSERT_OK(uv_loop_close(&loop));
+
+  ASSERT_OK(uv_replace_entropy_source(failing_source, NULL));
+  ASSERT_EQ(uv_random(NULL, NULL, buf, sizeof(buf), 0, NULL), UV_EIO);
+
+  ASSERT_OK(uv_replace_entropy_source(NULL, NULL));
+  ASSERT_EQ(uv_random(NULL, NULL, buf, sizeof(buf), 0, NULL), UV_ENOSYS);
+}
+
 #ifdef TEST_UDP
 /* FreeRTOS-Plus-TCP calls this to pick ephemeral ports, among other things.
  * Good enough for a test, not for anything that needs unpredictable numbers.
@@ -540,6 +595,7 @@ static void main_task(void* arg) {
   test_barrier();
   test_key();
   test_unsupported();
+  test_random();
   test_loop_watchers();
   test_timer_and_async();
 #ifdef TEST_UDP

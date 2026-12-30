@@ -91,6 +91,12 @@ static void uv__random_done(struct uv__work* w, int status) {
 }
 
 
+int uv_replace_entropy_source(uv_entropy_source_func source_func,
+                              void* arg) {
+  return UV_ENOSYS;  /* Only FreeRTOS needs an entropy source. */
+}
+
+
 int uv_random(uv_loop_t* loop,
               uv_random_t* req,
               void *buf,

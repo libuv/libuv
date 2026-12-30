@@ -530,11 +530,6 @@ int uv_queue_work(uv_loop_t* loop, uv_work_t* req, uv_work_cb work_cb,
   return UV_ENOTSUP;
 }
 
-int uv_random(uv_loop_t* loop, uv_random_t* req, void *buf, size_t buflen,
-              unsigned flags, uv_random_cb cb) {
-  return UV_ENOTSUP;
-}
-
 int uv_read_stop(uv_stream_t*) {
   return UV_ENOTSUP;
 }

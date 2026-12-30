@@ -529,6 +529,72 @@ uint64_t uv_hrtime(void) {
   return uv__time(1000000000ull);  /* nanos */
 }
 
+static uv_once_t entropy_source_once = UV_ONCE_INIT;
+static uv_mutex_t entropy_source_mutex;
+static int entropy_source_init_err;
+static uv_entropy_source_func entropy_source_func;
+static void* entropy_source_arg;
+
+static void uv__entropy_source_init(void) {
+  entropy_source_init_err = uv_mutex_init(&entropy_source_mutex);
+}
+
+int uv_replace_entropy_source(uv_entropy_source_func source_func,
+                              void* arg) {
+  uv_once(&entropy_source_once, uv__entropy_source_init);
+  if (entropy_source_init_err)
+    return entropy_source_init_err;
+
+  uv_mutex_lock(&entropy_source_mutex);
+  entropy_source_func = source_func;
+  entropy_source_arg = arg;
+  uv_mutex_unlock(&entropy_source_mutex);
+  return 0;
+}
+
+int uv_random(uv_loop_t* loop,
+              uv_random_t* req,
+              void* buf,
+              size_t buflen,
+              unsigned flags,
+              uv_random_cb cb) {
+  uv_entropy_source_func source_func;
+  void* arg;
+  size_t pos;
+  size_t stride;
+  int err;
+
+  if (buflen > 0x7FFFFFFFu)
+    return UV_E2BIG;
+
+  if (flags != 0)
+    return UV_EINVAL;
+
+  if (cb != NULL)
+    return UV_ENOTSUP;  /* No thread pool. */
+
+  uv_once(&entropy_source_once, uv__entropy_source_init);
+  if (entropy_source_init_err)
+    return entropy_source_init_err;
+
+  uv_mutex_lock(&entropy_source_mutex);
+  source_func = entropy_source_func;
+  arg = entropy_source_arg;
+  uv_mutex_unlock(&entropy_source_mutex);
+
+  if (source_func == NULL)
+    return UV_ENOSYS;
+
+  /* At most 256 bytes at a time, like getentropy(). */
+  for (pos = 0, stride = 256; pos + stride < buflen; pos += stride) {
+    err = source_func((char*) buf + pos, stride, arg);
+    if (err)
+      return err;
+  }
+
+  return source_func((char*) buf + pos, buflen - pos, arg);
+}
+
 void uv_once(uv_once_t* once, void (*callback)(void)) {
   if (Atomic_CompareAndSwap_u32(&once->flag, 1, 0)) {
     callback();
