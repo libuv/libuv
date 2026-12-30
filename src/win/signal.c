@@ -185,6 +185,7 @@ int uv_signal_stop(uv_signal_t* handle) {
   LeaveCriticalSection(&uv__signal_lock);
 
   handle->signum = 0;
+  handle->flags &= ~(UV_SIGNAL_ONE_SHOT | UV_SIGNAL_ONE_SHOT_DISPATCHED);
   uv__handle_stop(handle);
 
   return 0;
