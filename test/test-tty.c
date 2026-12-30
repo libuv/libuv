@@ -25,6 +25,12 @@
 #ifdef _WIN32
 # include <io.h>
 # include <windows.h>
+# if !defined(USING_UV_SHARED)
+#  include "../src/uv-common.h"
+#  include "../src/win/handle-inl.h"
+#  include "../src/win/internal.h"
+#  include "../src/win/req-inl.h"
+# endif
 #else /*  Unix */
 # include <fcntl.h>
 # include <unistd.h>
@@ -654,3 +660,105 @@ TEST_IMPL(tty_pty_partial) {
 #endif
   return 0;
 }
+
+#if defined(_WIN32) && !defined(USING_UV_SHARED)
+static int tty_line_cancel_error_cb_called;
+static ssize_t tty_line_cancel_error_last_nread;
+
+static void tty_line_cancel_null_alloc_cb(uv_handle_t* handle,
+                                          size_t suggested_size,
+                                          uv_buf_t* buf) {
+  *buf = uv_buf_init(NULL, 0);
+}
+
+static void tty_line_cancel_error_read_cb(uv_stream_t* stream,
+                                          ssize_t nread,
+                                          const uv_buf_t* buf) {
+  tty_line_cancel_error_cb_called++;
+  tty_line_cancel_error_last_nread = nread;
+}
+
+TEST_IMPL(tty_line_cancel_error) {
+  HANDLE console_in;
+  int ttyin_fd;
+  uv_loop_t* loop;
+  uv_tty_t tty_in;
+  char storage[16];
+  uv_req_t* req;
+
+  console_in = CreateFileA("conin$",
+                           GENERIC_READ | GENERIC_WRITE,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE,
+                           NULL,
+                           OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL,
+                           NULL);
+  if (console_in == INVALID_HANDLE_VALUE) {
+    RETURN_SKIP("Cannot open conin$");
+  }
+
+  ttyin_fd = _open_osfhandle((intptr_t) console_in, 0);
+  ASSERT_GE(ttyin_fd, 0);
+
+  loop = uv_default_loop();
+  ASSERT_OK(uv_tty_init(loop, &tty_in, ttyin_fd, 1));
+  tty_in.alloc_cb = tty_line_cancel_null_alloc_cb;
+  tty_in.read_cb = tty_line_cancel_error_read_cb;
+  req = (uv_req_t*) &tty_in.read_req;
+
+  /* Case 1: Cancelled line read fails while stopped; cancellation flag must
+   * be cleared so subsequent reads are not dropped or stuck uncancellable. */
+  tty_line_cancel_error_cb_called = 0;
+  tty_line_cancel_error_last_nread = 0;
+  tty_in.tty.rd.read_line_buffer = uv_buf_init(storage, sizeof(storage));
+  tty_in.flags &= ~UV_HANDLE_READING;
+  tty_in.flags |= UV_HANDLE_READ_PENDING | UV_HANDLE_READ_CANCELLATION_PENDING;
+  tty_in.reqs_pending = 1;
+  SET_REQ_ERROR(req, ERROR_BROKEN_PIPE);
+  uv__process_tty_read_req(loop, &tty_in, req);
+  ASSERT_EQ(0, tty_in.flags & UV_HANDLE_READ_CANCELLATION_PENDING);
+  ASSERT_EQ(0, tty_in.flags & UV_HANDLE_READ_PENDING);
+  ASSERT_EQ(0, tty_line_cancel_error_cb_called);
+
+  /* Case 2: Cancelled line read completes with ERROR_OPERATION_ABORTED after
+   * reading restarted; flag must be cleared and the abort must not be
+   * reported as an error on the new read. */
+  tty_line_cancel_error_cb_called = 0;
+  tty_line_cancel_error_last_nread = 0;
+  tty_in.tty.rd.read_line_buffer = uv_buf_init(storage, sizeof(storage));
+  tty_in.flags |= UV_HANDLE_READING | UV_HANDLE_READ_PENDING |
+                  UV_HANDLE_READ_CANCELLATION_PENDING;
+  INCREASE_ACTIVE_COUNT(loop, &tty_in);
+  tty_in.reqs_pending = 1;
+  SET_REQ_ERROR(req, ERROR_OPERATION_ABORTED);
+  uv__process_tty_read_req(loop, &tty_in, req);
+  ASSERT_EQ(0, tty_in.flags & UV_HANDLE_READ_CANCELLATION_PENDING);
+  ASSERT_NE(0, tty_in.flags & UV_HANDLE_READING);
+  ASSERT_EQ(1, tty_in.activecnt);
+  /* alloc_cb returned NULL, so requeue emits UV_ENOBUFS instead of abort. */
+  ASSERT_EQ(1, tty_line_cancel_error_cb_called);
+  ASSERT_EQ(UV_ENOBUFS, tty_line_cancel_error_last_nread);
+
+  /* Case 3: Cancelled line read fails with a sticky error (ERROR_BROKEN_PIPE)
+   * after reading restarted; flag must be cleared and UV_EOF reported. */
+  tty_line_cancel_error_cb_called = 0;
+  tty_line_cancel_error_last_nread = 0;
+  tty_in.tty.rd.read_line_buffer = uv_buf_init(storage, sizeof(storage));
+  tty_in.flags |= UV_HANDLE_READING | UV_HANDLE_READ_PENDING |
+                  UV_HANDLE_READ_CANCELLATION_PENDING;
+  tty_in.reqs_pending = 1;
+  SET_REQ_ERROR(req, ERROR_BROKEN_PIPE);
+  uv__process_tty_read_req(loop, &tty_in, req);
+  ASSERT_EQ(0, tty_in.flags & UV_HANDLE_READ_CANCELLATION_PENDING);
+  ASSERT_EQ(0, tty_in.flags & UV_HANDLE_READING);
+  ASSERT_EQ(0, tty_in.activecnt);
+  ASSERT_EQ(1, tty_line_cancel_error_cb_called);
+  ASSERT_EQ(UV_EOF, tty_line_cancel_error_last_nread);
+
+  uv_close((uv_handle_t*) &tty_in, NULL);
+  ASSERT_OK(uv_run(loop, UV_RUN_DEFAULT));
+
+  MAKE_VALGRIND_HAPPY(loop);
+  return 0;
+}
+#endif  /* defined(_WIN32) && !defined(USING_UV_SHARED) */
