@@ -221,6 +221,7 @@ int uv_thread_setaffinity(uv_thread_t* tid,
   DWORD_PTR sysmask;
   DWORD_PTR threadmask;
   DWORD_PTR oldthreadmask;
+  DWORD_PTR bit;
   int cpumasksize;
 
   cpumasksize = uv_cpumask_size();
@@ -235,8 +236,9 @@ int uv_thread_setaffinity(uv_thread_t* tid,
   threadmask = 0;
   for (i = 0; i < cpumasksize; i++) {
     if (cpumask[i]) {
-      if (procmask & (1 << i))
-        threadmask |= 1 << i;
+      bit = ((DWORD_PTR) 1) << i;
+      if (procmask & bit)
+        threadmask |= bit;
       else
         return UV_EINVAL;
     }

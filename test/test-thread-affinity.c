@@ -26,6 +26,59 @@
 
 #ifndef NO_CPU_AFFINITY
 
+#ifdef _WIN32
+static void check_win_affinity_bits(uv_thread_t* self,
+                                    char* orig_mask,
+                                    int cpumasksize) {
+  DWORD_PTR procmask;
+  DWORD_PTR sysmask;
+  DWORD_PTR bit;
+  char* mask;
+  char* actual;
+  int i;
+  int j;
+  int r;
+
+  ASSERT(GetProcessAffinityMask(GetCurrentProcess(), &procmask, &sysmask));
+
+  mask = calloc((size_t) cpumasksize, 1);
+  actual = calloc((size_t) cpumasksize, 1);
+  ASSERT_NOT_NULL(mask);
+  ASSERT_NOT_NULL(actual);
+
+  for (i = 0; i < cpumasksize; i++) {
+    bit = ((DWORD_PTR) 1) << i;
+    memset(mask, 0, (size_t) cpumasksize);
+    mask[i] = 1;
+    r = uv_thread_setaffinity(self, mask, NULL, (size_t) cpumasksize);
+    if (procmask & bit) {
+      ASSERT_OK(r);
+      memset(actual, 0, (size_t) cpumasksize);
+      ASSERT_OK(uv_thread_getaffinity(self, actual, (size_t) cpumasksize));
+      for (j = 0; j < cpumasksize; j++)
+        ASSERT_EQ(j == i ? 1 : 0, actual[j]);
+    } else {
+      ASSERT_EQ(UV_EINVAL, r);
+    }
+  }
+
+  /* Verify a disallowed high CPU bit is not masked onto a low CPU bit. */
+  if (cpumasksize > 32 &&
+      (procmask & ((DWORD_PTR) 1)) &&
+      !(procmask & (((DWORD_PTR) 1) << 32))) {
+    memset(mask, 0, (size_t) cpumasksize);
+    mask[0] = 1;
+    mask[32] = 1;
+    ASSERT_EQ(UV_EINVAL,
+              uv_thread_setaffinity(self, mask, NULL, (size_t) cpumasksize));
+  }
+
+  ASSERT_OK(uv_thread_setaffinity(self, orig_mask, NULL, (size_t) cpumasksize));
+  free(actual);
+  free(mask);
+}
+#endif
+
 static void check_affinity(void* arg) {
   int r;
   char* cpumask;
@@ -66,6 +119,9 @@ TEST_IMPL(thread_affinity) {
   r = uv_thread_getaffinity(&threads[0], cpumask, cpumasksize);
   ASSERT_OK(r);
   ASSERT(cpumask[0] && "test must be run with cpu 0 affinity");
+#ifdef _WIN32
+  check_win_affinity_bits(&threads[0], cpumask, cpumasksize);
+#endif
   ncpus = 0;
   while (cpumask[++ncpus]) { }
   memset(cpumask, 0, 4 * cpumasksize);
