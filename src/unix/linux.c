@@ -2703,8 +2703,11 @@ void uv__inotify_read(uv_loop_t* loop, uv__io_t* dummy, unsigned int events) {
   const char* path;
   ssize_t size;
   const char *p;
+  int overflow;
   /* needs to be large enough for sizeof(inotify_event) + strlen(path) */
   char buf[4096];
+
+  overflow = 0;
 
   for (;;) {
     do
@@ -2723,7 +2726,7 @@ void uv__inotify_read(uv_loop_t* loop, uv__io_t* dummy, unsigned int events) {
       e = (const struct inotify_event*) p;
 
       if (e->mask & IN_Q_OVERFLOW) {
-        uv__inotify_overflow(loop);
+        overflow = 1;
         continue;
       }
 
@@ -2770,6 +2773,14 @@ void uv__inotify_read(uv_loop_t* loop, uv__io_t* dummy, unsigned int events) {
       maybe_free_watcher_list(w, loop);
     }
   }
+
+  /* Report the overflow last, when the queue is empty. Events queued behind
+   * the overflow record would otherwise follow the report within the loop
+   * above, before any timer runs, and an application that uses a timer to
+   * coalesce callbacks can ignore them after it has looked at the path.
+   */
+  if (overflow)
+    uv__inotify_overflow(loop);
 }
 
 

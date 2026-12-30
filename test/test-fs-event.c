@@ -436,6 +436,7 @@ static void fs_event_cb_close(uv_fs_event_t* handle,
 #if defined(__linux__)
 static uv_fs_event_t fs_event_other;
 static int fs_event_overflow_cb_called;
+static int fs_event_late_cb_called;
 
 /* The number of events the inotify queue holds, or -1. */
 static long inotify_queue_limit(void) {
@@ -480,6 +481,29 @@ static void fs_event_cb_overflow_close_all(uv_fs_event_t* handle,
   fs_event_overflow_cb_called++;
   uv_close((uv_handle_t*) &fs_event, close_cb);
   uv_close((uv_handle_t*) &fs_event_other, close_cb);
+}
+
+static void fs_event_cb_overflow_after_queue(uv_fs_event_t* handle,
+                                             const char* filename,
+                                             int events,
+                                             int status) {
+  ASSERT_OK(status);
+  if (filename == NULL) {
+    /* Everything that was in the queue has been delivered. */
+    ASSERT_EQ(events, UV_CHANGE);
+    ASSERT_EQ(1, fs_event_late_cb_called);
+    fs_event_overflow_cb_called++;
+    uv_close((uv_handle_t*) handle, close_cb);
+    return;
+  }
+
+  /* The first read made room in the queue, so the event of this file is queued
+   * behind the overflow record.
+   */
+  if (fs_event_cb_called++ == 0)
+    create_file("watch_dir/late");
+  if (strcmp(filename, "late") == 0)
+    fs_event_late_cb_called++;
 }
 #endif
 
@@ -590,6 +614,60 @@ TEST_IMPL(fs_event_queue_overflow_close_other) {
   }
   delete_dir("watch_dir/");
   delete_dir("watch_dir_other/");
+
+  MAKE_VALGRIND_HAPPY(loop);
+  return 0;
+#endif
+}
+
+
+TEST_IMPL(fs_event_queue_overflow_after_queue) {
+#if !defined(__linux__)
+  RETURN_SKIP("The inotify queue is specific to Linux.");
+#else
+  uv_loop_t* loop = uv_default_loop();
+  char path[64];
+  long limit;
+  long i;
+  int r;
+
+  limit = inotify_queue_limit();
+  if (limit < 0)
+    RETURN_SKIP("Cannot read a usable inotify queue limit.");
+
+  /* Setup */
+  for (i = 0; i < limit + 64; i++) {
+    snprintf(path, sizeof(path), "watch_dir/overflow-%ld", i);
+    delete_file(path);
+  }
+  delete_file("watch_dir/late");
+  delete_dir("watch_dir/");
+  create_dir("watch_dir");
+
+  r = uv_fs_event_init(loop, &fs_event);
+  ASSERT_OK(r);
+  r = uv_fs_event_start(&fs_event, fs_event_cb_overflow_after_queue,
+                        "watch_dir", 0);
+  ASSERT_OK(r);
+
+  for (i = 0; i < limit + 64; i++) {
+    snprintf(path, sizeof(path), "watch_dir/overflow-%ld", i);
+    create_file(path);
+  }
+
+  uv_run(loop, UV_RUN_DEFAULT);
+
+  ASSERT_EQ(1, fs_event_late_cb_called);
+  ASSERT_EQ(1, fs_event_overflow_cb_called);
+  ASSERT_EQ(1, close_cb_called);
+
+  /* Cleanup */
+  for (i = 0; i < limit + 64; i++) {
+    snprintf(path, sizeof(path), "watch_dir/overflow-%ld", i);
+    delete_file(path);
+  }
+  delete_file("watch_dir/late");
+  delete_dir("watch_dir/");
 
   MAKE_VALGRIND_HAPPY(loop);
   return 0;
