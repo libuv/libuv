@@ -102,9 +102,8 @@ static int inet_ntop6(const unsigned char *src, char *dst, size_t size) {
    *  Copy the input (bytewise) array into a wordwise array.
    *  Find the longest run of 0x00's in src[] for :: shorthanding.
    */
-  memset(words, '\0', sizeof(words));
-  for (i = 0; i < (int) sizeof(struct in6_addr); i++)
-    words[i / 2] |= (src[i] << ((1 - (i % 2)) << 3));
+  for (i = 0; i < (int) ARRAY_SIZE(words); i++)
+    words[i] = ((unsigned int) src[2 * i] << 8) | src[2 * i + 1];
   best.base = -1;
   best.len = 0;
   cur.base = -1;
