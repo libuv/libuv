@@ -283,6 +283,7 @@ test_run_tests_SOURCES = test/blackhole-server.c \
                          test/test-tcp-connect-error.c \
                          test/test-tcp-connect-timeout.c \
                          test/test-tcp-connect6-error.c \
+                         test/test-tcp-emulate-iocp.c \
                          test/test-tcp-flags.c \
                          test/test-tcp-open.c \
                          test/test-tcp-read-stop.c \
@@ -346,6 +347,7 @@ test_run_tests_SOURCES = test/blackhole-server.c \
                          test/test-uname.c \
                          test/test-walk-handles.c \
                          test/test-watcher-cross-stop.c \
+                         test/test-win-tp-shutdown.c \
                          test/test-watcher-restart.c
 test_run_tests_LDADD = libuv.la
 

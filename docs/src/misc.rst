@@ -289,6 +289,10 @@ API
     .. warning:: Don't call libuv functions after calling
                  :c:func:`uv_library_shutdown`.
 
+    .. warning:: On Windows, embedders that unload libuv dynamically (e.g.
+                 via ``FreeLibrary()``) must call :c:func:`uv_library_shutdown`
+                 first, and must not call it from inside ``DllMain``.
+
 .. c:function:: uv_buf_t uv_buf_init(char* base, unsigned int len)
 
     Constructor for :c:type:`uv_buf_t`.

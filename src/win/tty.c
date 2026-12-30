@@ -348,7 +348,7 @@ int uv_tty_init(uv_loop_t* loop, uv_tty_t* tty, uv_file fd, int unused) {
     /* Partially overwrites unused_ again. */
     tty->tty.rd.mode.mode = 0;
     tty->tty.rd.read_line_buffer = uv_null_buf_;
-    tty->tty.rd.read_raw_wait = NULL;
+    tty->tty.rd.read_raw_wait = INVALID_HANDLE_VALUE;
 
     /* Init keycode-to-vt100 mapper state. */
     tty->tty.rd.last_key_len = 0;
@@ -526,29 +526,8 @@ int uv_tty_get_winsize(uv_tty_t* tty, int* width, int* height) {
 }
 
 
-static void CALLBACK uv_tty_post_raw_read(void* data, BOOLEAN didTimeout) {
-  uv_loop_t* loop;
-  uv_tty_t* handle;
-  uv_req_t* req;
-
-  assert(data);
-  assert(!didTimeout);
-
-  req = (uv_req_t*) data;
-  handle = (uv_tty_t*) req->data;
-  loop = handle->loop;
-
-  UnregisterWait(handle->tty.rd.read_raw_wait);
-  handle->tty.rd.read_raw_wait = NULL;
-
-  SET_REQ_SUCCESS(req);
-  POST_COMPLETION_FOR_REQ(loop, req);
-}
-
-
 static void uv__tty_queue_read_raw(uv_loop_t* loop, uv_tty_t* handle) {
   uv_read_t* req;
-  BOOL r;
 
   assert(handle->flags & UV_HANDLE_READING);
   assert(!(handle->flags & UV_HANDLE_READ_PENDING));
@@ -559,18 +538,15 @@ static void uv__tty_queue_read_raw(uv_loop_t* loop, uv_tty_t* handle) {
 
   req = &handle->read_req;
   memset(&req->u.io.overlapped, 0, sizeof(req->u.io.overlapped));
+  SET_REQ_SUCCESS(req);
 
-  r = RegisterWaitForSingleObject(&handle->tty.rd.read_raw_wait,
-                                  handle->handle,
-                                  uv_tty_post_raw_read,
-                                  (void*) req,
-                                  INFINITE,
-                                  WT_EXECUTEINWAITTHREAD | WT_EXECUTEONLYONCE);
-  if (!r) {
-    handle->tty.rd.read_raw_wait = NULL;
-    SET_REQ_ERROR(req, GetLastError());
-    uv__insert_pending_req(loop, (uv_req_t*)req);
-  }
+  if (handle->tty.rd.read_raw_wait == INVALID_HANDLE_VALUE)
+    handle->tty.rd.read_raw_wait = uv__wait_packet_create();
+
+  uv__wait_packet_arm(loop,
+                      handle->tty.rd.read_raw_wait,
+                      handle->handle,
+                      (uv_req_t*) req);
 
   handle->flags |= UV_HANDLE_READ_PENDING;
   handle->reqs_pending++;
@@ -695,14 +671,12 @@ static void uv__tty_queue_read_line(uv_loop_t* loop, uv_tty_t* handle) {
   }
   assert(handle->tty.rd.read_line_buffer.base != NULL);
 
-  /* Reset flags  No locking is required since there cannot be a line read
+  /* Reset flags. No locking is required since there cannot be a line read
      in progress. We are also relying on the memory barrier provided by
-     QueueUserWorkItem*/
+     uv__win_work_submit. */
   uv__restore_screen_state = FALSE;
   uv__read_console_status = NOT_STARTED;
-  r = QueueUserWorkItem(uv_tty_line_read_thread,
-                        (void*) req,
-                        WT_EXECUTELONGFUNCTION);
+  r = uv__win_work_submit(uv_tty_line_read_thread, (void*) req);
   if (!r) {
     SET_REQ_ERROR(req, GetLastError());
     uv__insert_pending_req(loop, (uv_req_t*)req);
@@ -2393,10 +2367,13 @@ void uv__tty_endgame(uv_loop_t* loop, uv_tty_t* handle) {
   assert(handle->flags & UV_HANDLE_CLOSING);
   assert(handle->reqs_pending == 0);
 
-  /* The wait handle used for raw reading should be unregistered when the
-   * wait callback runs. */
-  assert(!(handle->flags & UV_HANDLE_TTY_READABLE) ||
-         handle->tty.rd.read_raw_wait == NULL);
+  /* The wait packet (if any) has fired and is re-armed on the next read. */
+  if (handle->flags & UV_HANDLE_TTY_READABLE) {
+    if (handle->tty.rd.read_raw_wait != INVALID_HANDLE_VALUE) {
+      uv__wait_packet_close(handle->tty.rd.read_raw_wait);
+      handle->tty.rd.read_raw_wait = INVALID_HANDLE_VALUE;
+    }
+  }
 
   assert(!(handle->flags & UV_HANDLE_CLOSED));
   uv__handle_close(handle);

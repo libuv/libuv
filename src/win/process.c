@@ -119,7 +119,6 @@ static void uv__process_init(uv_loop_t* loop, uv_process_t* handle) {
   handle->wait_handle = INVALID_HANDLE_VALUE;
   handle->process_handle = INVALID_HANDLE_VALUE;
   handle->job_handle = NULL;
-  handle->exit_cb_pending = 0;
 
   UV_REQ_INIT(&handle->exit_req, UV_PROCESS_EXIT);
   handle->exit_req.data = handle;
@@ -784,32 +783,10 @@ static WCHAR* find_path(WCHAR *env) {
   return NULL;
 }
 
-/*
- * Called on Windows thread-pool thread to indicate that
- * a child process has exited.
- */
-static void CALLBACK exit_wait_callback(void* data, BOOLEAN didTimeout) {
-  uv_process_t* process = (uv_process_t*) data;
-  uv_loop_t* loop = process->loop;
-
-  assert(didTimeout == FALSE);
-  assert(process);
-  assert(!process->exit_cb_pending);
-
-  process->exit_cb_pending = 1;
-
-  /* Post completed */
-  POST_COMPLETION_FOR_REQ(loop, &process->exit_req);
-}
-
-
 /* Called on main thread after a child process has exited. */
 void uv__process_proc_exit(uv_loop_t* loop, uv_process_t* handle) {
   int64_t exit_code;
   DWORD status;
-
-  assert(handle->exit_cb_pending);
-  handle->exit_cb_pending = 0;
 
   /* If we're closing, don't call the exit callback. Just schedule a close
    * callback now. */
@@ -818,9 +795,9 @@ void uv__process_proc_exit(uv_loop_t* loop, uv_process_t* handle) {
     return;
   }
 
-  /* Unregister from process notification. */
+  /* The wait packet has already fired, so just close it. */
   if (handle->wait_handle != INVALID_HANDLE_VALUE) {
-    UnregisterWait(handle->wait_handle);
+    uv__wait_packet_close(handle->wait_handle);
     handle->wait_handle = INVALID_HANDLE_VALUE;
   }
 
@@ -855,29 +832,27 @@ void uv__process_proc_exit(uv_loop_t* loop, uv_process_t* handle) {
 void uv__process_close(uv_loop_t* loop, uv_process_t* handle) {
   uv__handle_closing(handle);
 
+  /* The packet is armed until uv__process_proc_exit runs, which closes it. */
   if (handle->wait_handle != INVALID_HANDLE_VALUE) {
-    /* This blocks until either the wait was cancelled, or the callback has
-     * completed. */
-    BOOL r = UnregisterWaitEx(handle->wait_handle, INVALID_HANDLE_VALUE);
-    if (!r) {
-      /* This should never happen, and if it happens, we can't recover... */
-      uv_fatal_error(GetLastError(), "UnregisterWaitEx");
-    }
-
+    int cancelled = uv__wait_packet_cancel(handle->wait_handle);
+    uv__wait_packet_close(handle->wait_handle);
     handle->wait_handle = INVALID_HANDLE_VALUE;
-  }
 
-  if (!handle->exit_cb_pending) {
+    /* If the exit req was or will be delivered, uv__process_proc_exit will see
+     * the handle is closing and schedule the endgame. */
+    if (!cancelled)
+      return;
+
     /* The child may still be running. Closing its job would kill it. So, leak
      * the job handle instead. It will be closed when this process exits. */
     handle->job_handle = NULL;
-    uv__want_endgame(loop, (uv_handle_t*)handle);
   }
+
+  uv__want_endgame(loop, (uv_handle_t*)handle);
 }
 
 
 void uv__process_endgame(uv_loop_t* loop, uv_process_t* handle) {
-  assert(!handle->exit_cb_pending);
   assert(handle->flags & UV_HANDLE_CLOSING);
   assert(!(handle->flags & UV_HANDLE_CLOSED));
 
@@ -897,7 +872,6 @@ int uv_spawn(uv_loop_t* loop,
   int i;
   int err = 0;
   WCHAR* path = NULL, *alloc_path = NULL;
-  BOOL result;
   WCHAR* application_path = NULL, *application = NULL, *arguments = NULL,
          *env = NULL, *cwd = NULL;
   STARTUPINFOEXW startup;
@@ -1187,12 +1161,11 @@ int uv_spawn(uv_loop_t* loop,
   }
 
   /* Setup notifications for when the child process exits. */
-  result = RegisterWaitForSingleObject(&process->wait_handle,
-      process->process_handle, exit_wait_callback, (void*)process, INFINITE,
-      WT_EXECUTEINWAITTHREAD | WT_EXECUTEONLYONCE);
-  if (!result) {
-    uv_fatal_error(GetLastError(), "RegisterWaitForSingleObject");
-  }
+  process->wait_handle = uv__wait_packet_create();
+  uv__wait_packet_arm(loop,
+                      process->wait_handle,
+                      process->process_handle,
+                      (uv_req_t*) &process->exit_req);
 
   CloseHandle(info.hThread);
 

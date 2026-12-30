@@ -129,6 +129,7 @@ TEST_DECLARE   (pipe_write_cancel_ipc)
 TEST_DECLARE   (tcp_write_nwritten)
 TEST_DECLARE   (pipe_write_nwritten)
 TEST_DECLARE   (tcp_open)
+TEST_DECLARE   (tcp_emulate_iocp)
 TEST_DECLARE   (tcp_open_twice)
 TEST_DECLARE   (tcp_open_bound)
 TEST_DECLARE   (tcp_open_connected)
@@ -676,6 +677,7 @@ TEST_DECLARE  (metrics_idle_time)
 TEST_DECLARE  (metrics_idle_time_monotonic)
 TEST_DECLARE  (metrics_idle_time_thread)
 TEST_DECLARE  (metrics_idle_time_zero)
+TEST_DECLARE  (win_tp_shutdown)
 
 TASK_LIST_START
   TEST_ENTRY_CUSTOM (platform_output, 0, 1, 5000)
@@ -827,6 +829,7 @@ TASK_LIST_START
 
   TEST_ENTRY  (tcp_open)
   TEST_HELPER (tcp_open, tcp4_echo_server)
+  TEST_ENTRY  (tcp_emulate_iocp)
   TEST_ENTRY  (tcp_open_twice)
   TEST_ENTRY  (tcp_open_bound)
   TEST_ENTRY  (tcp_open_connected)
@@ -1437,6 +1440,7 @@ TASK_LIST_START
   TEST_ENTRY  (metrics_idle_time_monotonic)
   TEST_ENTRY  (metrics_idle_time_thread)
   TEST_ENTRY  (metrics_idle_time_zero)
+  TEST_ENTRY  (win_tp_shutdown)
 
 #if 0
   /* These are for testing the test runner. */
