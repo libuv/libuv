@@ -537,7 +537,9 @@ TEST_DECLARE   (io_64_safe)
 TEST_DECLARE   (strscpy)
 TEST_DECLARE   (strtok)
 TEST_DECLARE   (threadpool_queue_work_simple)
+TEST_DECLARE   (threadpool_burst_rounds)
 TEST_DECLARE   (threadpool_queue_work_einval)
+TEST_DECLARE   (threadpool_queue_work_slow_io)
 TEST_DECLARE   (threadpool_multiple_event_loops)
 TEST_DECLARE   (threadpool_cancel_getaddrinfo)
 TEST_DECLARE   (threadpool_cancel_getnameinfo)
@@ -657,6 +659,7 @@ TEST_DECLARE  (fork_fs_events_file_parent_child)
 #ifndef __MVS__
 TEST_DECLARE  (fork_threadpool_queue_work_simple)
 TEST_DECLARE  (fork_threadpool_unused_in_child)
+TEST_DECLARE  (fork_threadpool_pending_wakeup)
 #endif
 #endif
 
@@ -1353,7 +1356,9 @@ TASK_LIST_START
   TEST_ENTRY  (strscpy)
   TEST_ENTRY  (strtok)
   TEST_ENTRY  (threadpool_queue_work_simple)
+  TEST_ENTRY  (threadpool_burst_rounds)
   TEST_ENTRY  (threadpool_queue_work_einval)
+  TEST_ENTRY  (threadpool_queue_work_slow_io)
   TEST_ENTRY_CUSTOM (threadpool_multiple_event_loops, 0, 0, 60000)
   TEST_ENTRY  (threadpool_cancel_getaddrinfo)
   TEST_ENTRY  (threadpool_cancel_getnameinfo)
@@ -1407,6 +1412,7 @@ TASK_LIST_START
 #ifndef __MVS__
   TEST_ENTRY  (fork_threadpool_queue_work_simple)
   TEST_ENTRY  (fork_threadpool_unused_in_child)
+  TEST_ENTRY  (fork_threadpool_pending_wakeup)
 #endif
 #endif
 

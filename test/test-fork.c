@@ -812,6 +812,64 @@ TEST_IMPL(fork_threadpool_unused_in_child) {
   MAKE_VALGRIND_HAPPY(uv_default_loop());
   return 0;
 }
+
+
+TEST_IMPL(fork_threadpool_pending_wakeup) {
+  /* The threadpool works in a child process that was forked while a worker
+   * thread in the parent was being woken up.
+   */
+
+  uv_work_t work_req;
+  uv_loop_t loop;
+  pid_t child_pid;
+  int i;
+
+#ifdef __TSAN__
+  RETURN_SKIP("ThreadSanitizer doesn't support multi-threaded fork");
+#endif
+
+  /* Prime the pool. */
+  assert_run_work(uv_default_loop());
+
+  /* The fork has to win a race with the worker thread, try a few times. */
+  for (i = 0; i < 20; i++) {
+    uv_sleep(1);  /* Let the worker threads go idle. */
+    ASSERT_OK(uv_queue_work(uv_default_loop(),
+                            &work_req,
+                            work_cb,
+                            after_work_cb));
+
+#if defined(__APPLE__) && (TARGET_OS_TV || TARGET_OS_WATCH)
+    child_pid = -1;
+#else
+    child_pid = fork();
+#endif
+    ASSERT_NE(child_pid, -1);
+
+    if (child_pid == 0) {
+      /* Child. The second request needs to wake up an idle thread. */
+      work_cb_count = 0;
+      after_work_cb_count = 0;
+      ASSERT_OK(uv_loop_init(&loop));
+      assert_run_work(&loop);
+      uv_sleep(10);
+      assert_run_work(&loop);
+      ASSERT_OK(uv_loop_close(&loop));
+      _exit(0);
+    }
+
+    /* Parent. */
+    ASSERT_OK(uv_run(uv_default_loop(), UV_RUN_DEFAULT));
+    ASSERT_EQ(1, work_cb_count);
+    ASSERT_EQ(1, after_work_cb_count);
+    work_cb_count = 0;
+    after_work_cb_count = 0;
+    assert_wait_child(child_pid);
+  }
+
+  MAKE_VALGRIND_HAPPY(uv_default_loop());
+  return 0;
+}
 #endif /* !__MVS__ */
 
 #else

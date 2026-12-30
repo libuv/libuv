@@ -33,6 +33,7 @@ static uv_once_t once = UV_ONCE_INIT;
 static uv_cond_t cond;
 static uv_mutex_t mutex;
 static unsigned int idle_threads;
+static int wakeup_pending;  /* A signaled worker has not woken up yet. */
 static unsigned int slow_io_work_running;
 static unsigned int nthreads;
 static uv_thread_t* threads;
@@ -51,6 +52,18 @@ static void uv__cancelled(struct uv__work* w) {
 }
 
 
+/* Call with `mutex` held. Returns nonzero if the caller must signal `cond`.
+ * At most one wakeup is in flight; the woken worker wakes the next one if
+ * there is more work, so that submitters don't pay for every wakeup.
+ */
+static int uv__want_wakeup(void) {
+  if (idle_threads == 0 || wakeup_pending)
+    return 0;
+  wakeup_pending = 1;
+  return 1;
+}
+
+
 /* To avoid deadlock with uv_cancel() it's crucial that the worker
  * never holds the global mutex and the loop-local mutex at the same time.
  */
@@ -58,6 +71,7 @@ static void worker(void* arg) {
   struct uv__work* w;
   struct uv__queue* q;
   int is_slow_work;
+  int wake;
 
   uv_thread_setname("libuv-worker");
   uv_sem_post((uv_sem_t*) arg);
@@ -76,6 +90,7 @@ static void worker(void* arg) {
       idle_threads += 1;
       uv_cond_wait(&cond, &mutex);
       idle_threads -= 1;
+      wakeup_pending = 0;
     }
 
     q = uv__queue_head(&wq);
@@ -111,12 +126,13 @@ static void worker(void* arg) {
       /* If there is more slow I/O work, schedule it to be run as well. */
       if (!uv__queue_empty(&slow_io_pending_wq)) {
         uv__queue_insert_tail(&wq, &run_slow_work_message);
-        if (idle_threads > 0)
-          uv_cond_signal(&cond);
       }
     }
 
+    wake = !uv__queue_empty(&wq) && uv__want_wakeup();
     uv_mutex_unlock(&mutex);
+    if (wake)
+      uv_cond_signal(&cond);
 
     w = uv__queue_data(q, struct uv__work, wq);
     w->work(w);
@@ -140,6 +156,8 @@ static void worker(void* arg) {
 
 
 static void post(struct uv__queue* q, enum uv__work_kind kind) {
+  int wake;
+
   uv_mutex_lock(&mutex);
   if (kind == UV__WORK_SLOW_IO) {
     /* Insert into a separate queue. */
@@ -154,9 +172,10 @@ static void post(struct uv__queue* q, enum uv__work_kind kind) {
   }
 
   uv__queue_insert_tail(&wq, q);
-  if (idle_threads > 0)
-    uv_cond_signal(&cond);
+  wake = uv__want_wakeup();
   uv_mutex_unlock(&mutex);
+  if (wake)
+    uv_cond_signal(&cond);
 }
 
 
@@ -262,6 +281,7 @@ static void reset_once(void) {
    */
   nthreads = 0;
   idle_threads = 0;
+  wakeup_pending = 0;
   slow_io_work_running = 0;
 }
 #endif
