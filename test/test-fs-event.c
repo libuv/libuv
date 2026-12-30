@@ -1694,6 +1694,8 @@ TEST_IMPL(fs_event_start_and_close) {
 #if defined(__APPLE__) && !TARGET_OS_IPHONE && !defined(NO_FS_EVENTS)
 static uv_mutex_t fs_event_alloc_mutex;
 static unsigned int fs_event_allocations;
+static int fs_event_fail_alloc;
+static uv_thread_t fs_event_main_thread;
 
 static void fs_event_count_allocation(void* ptr) {
   if (ptr == NULL)
@@ -1705,6 +1707,17 @@ static void fs_event_count_allocation(void* ptr) {
 
 static void* fs_event_malloc(size_t size) {
   void* ptr;
+  uv_thread_t self;
+
+  uv_mutex_lock(&fs_event_alloc_mutex);
+  if (fs_event_fail_alloc) {
+    self = uv_thread_self();
+    if (uv_thread_equal(&fs_event_main_thread, &self)) {
+      uv_mutex_unlock(&fs_event_alloc_mutex);
+      return NULL;
+    }
+  }
+  uv_mutex_unlock(&fs_event_alloc_mutex);
 
   ptr = malloc(size);
   fs_event_count_allocation(ptr);
@@ -1749,7 +1762,75 @@ static void fs_event_no_leak_cb(uv_fs_event_t* handle,
   fs_event_cb_called++;
   uv_close((uv_handle_t*) handle, NULL);
 }
+
+static void fs_event_close_oom_cb(uv_fs_event_t* handle,
+                                  const char* filename,
+                                  int events,
+                                  int status) {
+  ASSERT_OK(status);
+}
 #endif
+
+TEST_IMPL(fs_event_close_oom) {
+#if defined(NO_FS_EVENTS)
+  RETURN_SKIP(NO_FS_EVENTS);
+#elif !defined(__APPLE__) || TARGET_OS_IPHONE
+  RETURN_SKIP("FSEvents is only available on macOS.");
+#else
+  uv_loop_t loop;
+  uv_fs_event_t sync_watcher;
+  uv_fs_event_t watcher;
+  int r;
+
+  create_dir("watch_close_oom");
+  fs_event_main_thread = uv_thread_self();
+  fs_event_fail_alloc = 0;
+  fs_event_allocations = 0;
+  ASSERT_OK(uv_mutex_init(&fs_event_alloc_mutex));
+  ASSERT_OK(uv_replace_allocator(fs_event_malloc,
+                                 fs_event_realloc,
+                                 fs_event_calloc,
+                                 fs_event_free));
+  ASSERT_OK(uv_loop_init(&loop));
+  ASSERT_OK(uv_fs_event_init(&loop, &watcher));
+  ASSERT_OK(uv_fs_event_start(&watcher,
+                              fs_event_close_oom_cb,
+                              "watch_close_oom",
+                              0));
+
+  /* Wait for the initial reschedule before injecting OOM on the loop thread. */
+  ASSERT_OK(uv_fs_event_init(&loop, &sync_watcher));
+  ASSERT_OK(uv_fs_event_start(&sync_watcher,
+                              fs_event_close_oom_cb,
+                              "watch_close_oom",
+                              0));
+  ASSERT_OK(uv_fs_event_stop(&sync_watcher));
+  uv_close((uv_handle_t*) &sync_watcher, NULL);
+
+  uv_mutex_lock(&fs_event_alloc_mutex);
+  fs_event_fail_alloc = 1;
+  uv_mutex_unlock(&fs_event_alloc_mutex);
+
+  r = uv_fs_event_stop(&watcher);
+
+  uv_mutex_lock(&fs_event_alloc_mutex);
+  fs_event_fail_alloc = 0;
+  uv_mutex_unlock(&fs_event_alloc_mutex);
+
+  ASSERT_EQ(r, UV_ENOMEM);
+
+  uv_close((uv_handle_t*) &watcher, NULL);
+  ASSERT_OK(uv_run(&loop, UV_RUN_DEFAULT));
+  ASSERT_OK(uv_loop_close(&loop));
+  ASSERT_EQ(0, fs_event_allocations);
+
+  ASSERT_OK(uv_replace_allocator(malloc, realloc, calloc, free));
+  uv_mutex_destroy(&fs_event_alloc_mutex);
+  ASSERT_OK(delete_dir("watch_close_oom"));
+  uv_library_shutdown();
+  return 0;
+#endif
+}
 
 TEST_IMPL(fs_event_no_leak) {
 #if defined(NO_FS_EVENTS)

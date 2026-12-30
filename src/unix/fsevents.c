@@ -746,10 +746,12 @@ static void uv__cf_loop_cb(void* arg) {
     s = uv__queue_data(item, uv__cf_loop_signal_t, member);
 
     /* This was a termination signal */
-    if (s->handle == NULL)
+    if (s->handle == NULL) {
+      uv__fsevents_destroy_stream(state);
       pCFRunLoopStop(state->loop);
-    else
+    } else {
       uv__fsevents_reschedule(state, loop, s->type);
+    }
 
     uv__free(s);
   }
@@ -878,11 +880,9 @@ int uv__fsevents_close(uv_fs_event_t* handle) {
   /* Reschedule FSEventStream */
   assert(handle != NULL);
   err = uv__cf_loop_signal(handle->loop, handle, kUVCFLoopSignalClosing);
-  if (err)
-    return UV__ERR(err);
-
-  /* Wait for deinitialization */
-  uv_sem_wait(&state->fsevent_sem);
+  if (err == 0)
+    /* Wait for deinitialization */
+    uv_sem_wait(&state->fsevent_sem);
 
   uv_close((uv_handle_t*) handle->cf_cb, (uv_close_cb) uv__free);
   handle->cf_cb = NULL;
@@ -897,7 +897,7 @@ int uv__fsevents_close(uv_fs_event_t* handle) {
   handle->realpath = NULL;
   handle->realpath_len = 0;
 
-  return 0;
+  return err;
 }
 
 #endif /* TARGET_OS_IPHONE */
