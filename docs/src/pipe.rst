@@ -115,27 +115,35 @@ API
 
     Get the name of the Unix domain socket or the named pipe.
 
-    A preallocated buffer must be provided. The size parameter holds the length
-    of the buffer and it's set to the number of bytes written to the buffer on
-    output. If the buffer is not big enough ``UV_ENOBUFS`` will be returned and
-    len will contain the required size.
+    Set ``*size`` to the size of ``buffer`` in bytes, including space for the
+    terminating null byte. A zero buffer size returns ``UV_EINVAL``. If the
+    buffer is too small, ``UV_ENOBUFS`` is returned and ``*size`` is set to the
+    required buffer size.
+
+    On success, ``*size`` is set to the length of the name in bytes, excluding
+    the terminator. For an unnamed endpoint, ``*size`` may be zero and the
+    buffer may be left unchanged.
+
+    Linux abstract socket names are not null-terminated. All bytes of the
+    name, including the leading null byte, count towards its length.
 
     UNIX domain socket paths on FreeBSD cannot exceed the size of
     ``sockaddr_un.sun_path`` although the platform defines a
     ``SOCK_MAXADDRLEN`` that is larger.
 
-    .. versionchanged:: 1.3.0 the returned length no longer includes the terminating null byte,
-                        and the buffer is not null terminated.
+    .. versionchanged:: 1.3.0 The returned length no longer includes the
+                        terminating null byte.
+
+    .. versionchanged:: 1.9.0 The name is null-terminated again, except for
+                        Linux abstract sockets.
 
 .. c:function:: int uv_pipe_getpeername(const uv_pipe_t* handle, char* buffer, size_t* size)
 
     Get the name of the Unix domain socket or the named pipe to which the handle
     is connected.
 
-    A preallocated buffer must be provided. The size parameter holds the length
-    of the buffer and it's set to the number of bytes written to the buffer on
-    output. If the buffer is not big enough ``UV_ENOBUFS`` will be returned and
-    len will contain the required size.
+    The ``buffer`` and ``size`` parameters work as in
+    :c:func:`uv_pipe_getsockname`.
 
     .. versionadded:: 1.3.0
 

@@ -165,11 +165,14 @@ TEST_IMPL(pipe_getsockname) {
   r = uv_pipe_getsockname(&pipe_server, NULL, NULL);
   ASSERT_EQ(r, UV_EINVAL);
 
+  len = 0;
+  ASSERT_EQ(UV_EINVAL, uv_pipe_getsockname(&pipe_server, buf, &len));
+
   len = sizeof(TEST_PIPENAME) - 1;
   ASSERT_EQ(UV_ENOBUFS, uv_pipe_getsockname(&pipe_server, buf, &len));
-
-  len = sizeof(TEST_PIPENAME);
+  ASSERT_EQ(len, sizeof(TEST_PIPENAME));
   ASSERT_OK(uv_pipe_getsockname(&pipe_server, buf, &len));
+  ASSERT_EQ(len, sizeof(TEST_PIPENAME) - 1);
 
   ASSERT_NE(0, buf[len - 1]);
   ASSERT_EQ(buf[len], '\0');
