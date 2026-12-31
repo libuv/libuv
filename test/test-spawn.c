@@ -417,6 +417,47 @@ TEST_IMPL(spawn_path_skips_missing_entries) {
 #endif
 
 
+#ifdef __linux__
+/* Absolute PATH entries may refer to the child's cwd or inherited fds. */
+TEST_IMPL(spawn_path_child_context) {
+  uv_stdio_container_t stdio[4];
+  char* file;
+  int fd;
+
+  init_process_options("spawn_helper1", exit_cb);
+  file = strrchr(exepath, '/');
+  ASSERT_NOT_NULL(file);
+  *file++ = '\0';
+  options.file = options.args[0] = file;
+
+  /* Keep the helper out of the parent's working directory. */
+  ASSERT_OK(uv_chdir("/"));
+  ASSERT_OK(uv_os_setenv("PATH", "/proc/self/cwd"));
+  options.cwd = exepath;
+  ASSERT_OK(uv_spawn(uv_default_loop(), &process, &options));
+  ASSERT_OK(uv_run(uv_default_loop(), UV_RUN_DEFAULT));
+
+  fd = open(exepath, O_RDONLY | O_DIRECTORY);
+  ASSERT_GE(fd, 0);
+  memset(stdio, 0, sizeof(stdio));
+  stdio[3].flags = UV_INHERIT_FD;
+  stdio[3].data.fd = fd;
+  options.stdio = stdio;
+  options.stdio_count = 4;
+  options.cwd = NULL;
+  ASSERT_OK(uv_os_setenv("PATH", "/proc/self/fd/3"));
+  ASSERT_OK(uv_spawn(uv_default_loop(), &process, &options));
+  ASSERT_OK(close(fd));
+  ASSERT_OK(uv_run(uv_default_loop(), UV_RUN_DEFAULT));
+
+  ASSERT_EQ(2, exit_cb_called);
+  ASSERT_EQ(2, close_cb_called);
+  MAKE_VALGRIND_HAPPY(uv_default_loop());
+  return 0;
+}
+#endif
+
+
 TEST_IMPL(spawn_empty_env) {
   char* env[1];
 
