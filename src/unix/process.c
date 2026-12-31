@@ -925,6 +925,8 @@ static int uv__spawn_resolve_and_spawn(const uv_process_options_t* options,
   size_t k;
   int err;
   int seen_eacces;
+  int check_path;
+  int i;
 
   path = NULL;
   err = ENOENT;
@@ -967,6 +969,18 @@ static int uv__spawn_resolve_and_spawn(const uv_process_options_t* options,
   if (k > NAME_MAX)
     return ENAMETOOLONG;
 
+  /* Even absolute PATH entries can resolve differently after chdir or
+   * descriptor remapping, e.g. /proc/self/cwd and /proc/self/fd/3. */
+  check_path = options->cwd == NULL;
+  for (i = 0; i < options->stdio_count; i++) {
+    const uv_stdio_container_t* io = &options->stdio[i];
+    if ((io->flags & UV_INHERIT_STREAM) ||
+        ((io->flags & UV_INHERIT_FD) && io->data.fd != i)) {
+      check_path = 0;
+      break;
+    }
+  }
+
   p = path;
   do {
     /* Compose the new process file from the entry in the PATH
@@ -984,10 +998,8 @@ static int uv__spawn_resolve_and_spawn(const uv_process_options_t* options,
     memcpy(b + (z - p) + (z > p), options->file, k + 1);
 
     /* A failed posix_spawn() still creates a child, which is slow, so skip
-     * entries where the file plainly doesn't exist. Relative entries are
-     * resolved against options->cwd by the spawn itself, so only absolute
-     * ones can be checked from here. */
-    if (b[0] == '/' && access(b, F_OK) != 0 &&
+     * entries where the file plainly doesn't exist. */
+    if (check_path && b[0] == '/' && access(b, F_OK) != 0 &&
         (errno == ENOENT || errno == ENOTDIR)) {
       err = errno;
       p = z + 1;
