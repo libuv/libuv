@@ -323,6 +323,14 @@ Error constants
 
     too many links
 
+.. c:macro:: UV_EHOSTDOWN
+
+    host is down
+
+.. c:macro:: UV_EREMOTEIO
+
+    remote I/O error
+
 .. c:macro:: UV_ENOTTY
 
     inappropriate ioctl for device
@@ -339,9 +347,17 @@ Error constants
 
     socket type not supported
 
+.. c:macro:: UV_ENODATA
+
+    no data available
+
 .. c:macro:: UV_EUNATCH
 
     protocol driver not attached
+
+.. c:macro:: UV_ENOEXEC
+
+    exec format error
 
 API
 ---
