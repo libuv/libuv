@@ -1390,6 +1390,12 @@ static int uv__fs_copyfile(uv_fs_t* req) {
       break;
     }
 
+    /* Stop at EOF. The source can be shorter than its st_size, for example
+     * a sysfs file or a file that is truncated while it is being copied.
+     */
+    if (bytes_written == 0)
+      break;
+
     bytes_to_send -= bytes_written;
     in_offset += bytes_written;
   }
