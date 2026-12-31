@@ -237,6 +237,70 @@ TEST_FS_IMPL(fs_copyfile) {
 }
 
 
+TEST_FS_IMPL(fs_copyfile_short_source) {
+#if defined(__linux__)
+  /* Files in sysfs report a st_size of one page but return fewer bytes. */
+  const char src[] = "/sys/class/net/lo/address";
+  char src_buf[64];
+  char dst_buf[64];
+  uv_fs_t req;
+  uv_fs_t stat_req;
+  uv_buf_t iov;
+  int src_fd;
+  int dst_fd;
+  int r;
+  int src_len;
+  int dst_len;
+  int64_t st_size;
+
+  r = uv_fs_stat(NULL, &stat_req, src, NULL);
+  if (r != 0) {
+    uv_fs_req_cleanup(&stat_req);
+    RETURN_SKIP("sysfs is not available");
+  }
+  st_size = stat_req.statbuf.st_size;
+  uv_fs_req_cleanup(&stat_req);
+
+  src_fd = uv_fs_open(NULL, &req, src, UV_FS_O_RDONLY, 0, NULL);
+  ASSERT_GE(src_fd, 0);
+  uv_fs_req_cleanup(&req);
+  iov = uv_buf_init(src_buf, sizeof(src_buf));
+  src_len = uv_fs_read(NULL, &req, src_fd, &iov, 1, 0, NULL);
+  ASSERT_GE(src_len, 0);
+  uv_fs_req_cleanup(&req);
+  ASSERT_OK(uv_fs_close(NULL, &req, src_fd, NULL));
+  uv_fs_req_cleanup(&req);
+
+  if (st_size <= src_len)
+    RETURN_SKIP("source file is not shorter than its st_size");
+
+  unlink(dst);
+  r = uv_fs_copyfile(NULL, &req, src, dst, 0, NULL);
+  ASSERT_OK(r);
+  uv_fs_req_cleanup(&req);
+
+  dst_fd = uv_fs_open(NULL, &req, dst, UV_FS_O_RDONLY, 0, NULL);
+  ASSERT_GE(dst_fd, 0);
+  uv_fs_req_cleanup(&req);
+  iov = uv_buf_init(dst_buf, sizeof(dst_buf));
+  dst_len = uv_fs_read(NULL, &req, dst_fd, &iov, 1, 0, NULL);
+  ASSERT_GE(dst_len, 0);
+  uv_fs_req_cleanup(&req);
+  ASSERT_OK(uv_fs_close(NULL, &req, dst_fd, NULL));
+  uv_fs_req_cleanup(&req);
+
+  ASSERT_EQ(dst_len, src_len);
+  ASSERT_EQ(0, memcmp(dst_buf, src_buf, src_len));
+
+  unlink(dst);
+  MAKE_VALGRIND_HAPPY(uv_default_loop());
+  return 0;
+#else
+  RETURN_SKIP("Test requires a file whose st_size exceeds its contents");
+#endif
+}
+
+
 TEST_FS_IMPL(fs_copyfile_mtime) {
   const char src[] = "test_file_src";
   uv_fs_t req;
