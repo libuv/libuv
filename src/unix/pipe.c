@@ -123,7 +123,7 @@ int uv_pipe_bind2(uv_pipe_t* handle,
    * We unlink the file later but abstract sockets disappear
    * automatically since they're not real file system entities.
    */
-  if (*name == '\0') {
+  if (namelen == 0 || *name == '\0') {
     addrlen = offsetof(struct sockaddr_un, sun_path) + namelen;
   } else {
     pipe_fname = uv__malloc(namelen + 1);
