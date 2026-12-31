@@ -22,7 +22,14 @@ again. In order to enable io_uring the :c:type:`uv_loop_t` instance must be
 configured with the :c:type:`UV_LOOP_USE_IO_URING_SQPOLL` option.
 
 .. note::
-     On Windows `uv_fs_*` functions use utf-8 encoding.
+    On Unix, libuv passes paths to the operating system as NUL-terminated
+    byte strings without converting their encoding. File names returned by
+    directory scans may contain bytes that are not valid UTF-8.
+
+    On Windows, ``uv_fs_*`` functions use WTF-8 for paths and file names.
+    This is identical to UTF-8 for well-formed Unicode text and also
+    preserves unpaired UTF-16 surrogates in Windows file names. See
+    :c:func:`uv_utf16_to_wtf8` and :c:func:`uv_wtf8_to_utf16`.
 
 Data types
 ----------
