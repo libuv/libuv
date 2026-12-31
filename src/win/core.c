@@ -285,6 +285,16 @@ int uv_loop_init(uv_loop_t* loop) {
   }
   loop->internal_fields = lfields;
 
+  /* GetQueuedCompletionStatusEx rounds its timeout to the system tick, so
+   * use a high-resolution timer to wake up on time. Requires Windows 10
+   * 1803; if unavailable, both fields stay NULL. */
+  lfields->timer = CreateWaitableTimerExW(NULL,
+                                          NULL,
+                                          CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                          TIMER_ALL_ACCESS);
+  if (lfields->timer != NULL)
+    lfields->timer_packet = uv__wait_packet_create();
+
   err = uv_mutex_init(&lfields->loop_metrics.lock);
   if (err)
     goto fail_metrics_mutex_init;
@@ -356,6 +366,10 @@ fail_timers_alloc:
   uv_mutex_destroy(&lfields->loop_metrics.lock);
 
 fail_metrics_mutex_init:
+  if (lfields->timer_packet != NULL)
+    uv__wait_packet_close((HANDLE) lfields->timer_packet);
+  if (lfields->timer != NULL)
+    CloseHandle((HANDLE) lfields->timer);
   uv__free(lfields);
   loop->internal_fields = NULL;
 
@@ -376,6 +390,73 @@ void uv_update_time(uv_loop_t* loop) {
 
 void uv__once_init(void) {
   uv_once(&uv_init_guard_, uv__init);
+}
+
+
+HANDLE uv__wait_packet_create(void) {
+  HANDLE packet;
+  NTSTATUS status;
+
+  status = pNtCreateWaitCompletionPacket(&packet, GENERIC_ALL, NULL);
+  if (status != STATUS_SUCCESS)
+    uv_fatal_error(pRtlNtStatusToDosError(status), "NtCreateWaitCompletionPacket");
+
+  return packet;
+}
+
+
+/* When `target` becomes signaled, the kernel posts `req`'s OVERLAPPED to the
+ * loop's IOCP, as if by PostQueuedCompletionStatus. Issue the I/O on `req`
+ * first. The packet is one-shot: re-arm it for each new request.
+ *
+ * Like a real wait, this consumes an auto-reset event's signal. If `target`
+ * is already signaled, a packet is still queued, so no special case is
+ * needed here.
+ */
+void uv__wait_packet_arm(uv_loop_t* loop,
+                         HANDLE packet,
+                         HANDLE target,
+                         uv_req_t* req) {
+  uv__wait_packet_associate(loop, packet, target, NULL, &req->u.io.overlapped);
+}
+
+
+/* Like uv__wait_packet_arm, but posts an arbitrary completion key and
+ * OVERLAPPED pointer. */
+void uv__wait_packet_associate(uv_loop_t* loop,
+                               HANDLE packet,
+                               HANDLE target,
+                               void* key,
+                               OVERLAPPED* overlapped) {
+  NTSTATUS status;
+  BOOLEAN signaled;
+
+  status = pNtAssociateWaitCompletionPacket(packet,
+                                            loop->iocp,
+                                            target,
+                                            key,
+                                            overlapped,
+                                            STATUS_SUCCESS,
+                                            0,
+                                            &signaled);
+  if (status != STATUS_SUCCESS)
+    uv_fatal_error(pRtlNtStatusToDosError(status),
+                   "NtAssociateWaitCompletionPacket");
+}
+
+
+/* Returns 1 if the armed packet was cancelled or removed from the IOCP, so its
+ * req will not be delivered. Returns 0 if the req was or will be delivered:
+ * STATUS_PENDING means the wait is completing concurrently, and
+ * STATUS_CANCELLED means the packet was already dequeued (and may be sitting
+ * in the loop's pending req list). Never blocks. */
+int uv__wait_packet_cancel(HANDLE packet) {
+  return pNtCancelWaitCompletionPacket(packet, TRUE) == STATUS_SUCCESS;
+}
+
+
+void uv__wait_packet_close(HANDLE packet) {
+  CloseHandle(packet);
 }
 
 
@@ -407,6 +488,10 @@ void uv__loop_close(uv_loop_t* loop) {
 
   lfields = uv__get_internal_fields(loop);
   uv_mutex_destroy(&lfields->loop_metrics.lock);
+  if (lfields->timer_packet != NULL)
+    uv__wait_packet_close((HANDLE) lfields->timer_packet);
+  if (lfields->timer != NULL)
+    CloseHandle((HANDLE) lfields->timer);
   uv__free(lfields);
   loop->internal_fields = NULL;
 
@@ -462,6 +547,64 @@ int uv_backend_timeout(const uv_loop_t* loop) {
 }
 
 
+/* Arms the high-resolution timer to wake the loop at loop->time + `timeout`,
+ * like Go's netpollQueueTimer, for timeouts of up to a second. GetQueuedCompletionStatusEx still gets the
+ * ordinary timeout, so this can only make the loop wake earlier. If the
+ * timer expires before the wait, its packet is already queued and
+ * GetQueuedCompletionStatusEx returns immediately.
+ *
+ * The packet's key is `lfields` and uv__poll clears `timer_due` when it
+ * dequeues it, so while the deadline is unchanged the timer is left armed
+ * rather than cancelled and re-armed on every iteration.
+ */
+static void uv__poll_arm_timer(uv_loop_t* loop,
+                               uv__loop_internal_fields_t* lfields,
+                               DWORD timeout) {
+  LARGE_INTEGER due;
+  uint64_t due_time;
+
+  if (lfields->timer == NULL)
+    return;
+
+  /* A non-blocking poll can't wake late, and the armed deadline is likely
+   * still wanted next iteration. */
+  if (timeout == 0)
+    return;
+
+  /* Beyond a second, a tick of lateness is negligible, so leave the wait to
+   * GetQueuedCompletionStatusEx (this also covers INFINITE). If the wait
+   * returns early, uv__poll retries with the remainder and arms the timer
+   * then. */
+  due_time = timeout > 1000 ? 0 : loop->time + timeout;
+  if (due_time == lfields->timer_due)
+    return;
+
+  if (lfields->timer_due != 0) {
+    /* uv__poll clears timer_due when it dequeues the packet, so a failed
+     * cancel means the timer is expiring right now and its packet is on
+     * its way. That ends this wait almost immediately, and the next
+     * iteration re-arms the timer. */
+    if (!uv__wait_packet_cancel((HANDLE) lfields->timer_packet))
+      return;
+    lfields->timer_due = 0;
+  }
+
+  if (due_time == 0)
+    return;
+
+  due.QuadPart = -(LONGLONG) timeout * 10000; /* relative, 100 ns units */
+  if (!SetWaitableTimer((HANDLE) lfields->timer, &due, 0, NULL, NULL, FALSE))
+    uv_fatal_error(GetLastError(), "SetWaitableTimer");
+
+  uv__wait_packet_associate(loop,
+                            (HANDLE) lfields->timer_packet,
+                            (HANDLE) lfields->timer,
+                            lfields,
+                            NULL);
+  lfields->timer_due = due_time;
+}
+
+
 static void uv__poll(uv_loop_t* loop, DWORD timeout) {
   uv__loop_internal_fields_t* lfields;
   BOOL success;
@@ -502,6 +645,8 @@ static void uv__poll(uv_loop_t* loop, DWORD timeout) {
      */
     lfields->current_timeout = timeout;
 
+    uv__poll_arm_timer(loop, lfields, timeout);
+
     success = GetQueuedCompletionStatusEx(loop->iocp,
                                           overlappeds,
                                           ARRAY_SIZE(overlappeds),
@@ -534,6 +679,9 @@ static void uv__poll(uv_loop_t* loop, DWORD timeout) {
           overlapped = overlappeds[i].lpOverlapped;
           req = container_of(overlapped, uv_req_t, u.io.overlapped);
           uv__insert_pending_req(loop, req);
+        } else if (overlappeds[i].lpCompletionKey == (ULONG_PTR) lfields) {
+          /* The high-resolution timer expired; its packet is now unarmed. */
+          lfields->timer_due = 0;
         }
       }
 

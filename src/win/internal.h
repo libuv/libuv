@@ -279,6 +279,24 @@ int uv__random_winrandom(void* buf, size_t buflen);
 
 
 /*
+ * Wait completion packets: post a req to the loop's IOCP when a handle is
+ * signaled, without a threadpool wait (cf. RegisterWaitForSingleObject).
+ */
+HANDLE uv__wait_packet_create(void);
+void uv__wait_packet_arm(uv_loop_t* loop,
+                         HANDLE packet,
+                         HANDLE target,
+                         uv_req_t* req);
+void uv__wait_packet_associate(uv_loop_t* loop,
+                               HANDLE packet,
+                               HANDLE target,
+                               void* key,
+                               OVERLAPPED* overlapped);
+int uv__wait_packet_cancel(HANDLE packet);
+void uv__wait_packet_close(HANDLE packet);
+
+
+/*
  * Process stdio handles.
  */
 int uv__stdio_create(uv_loop_t* loop,
