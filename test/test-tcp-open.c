@@ -26,6 +26,7 @@
 #include <string.h>
 
 #ifndef _WIN32
+# include <fcntl.h>
 # include <unistd.h>
 #endif
 
@@ -455,3 +456,44 @@ TEST_IMPL(tcp_write_ready) {
   MAKE_VALGRIND_HAPPY(uv_default_loop());
   return 0;
 }
+
+
+#ifndef _WIN32
+/* Regression test for uv_socketpair() testing its socket flags for O_NONBLOCK
+ * instead of SOCK_NONBLOCK. On the BSDs, O_NONBLOCK overlaps with the value of
+ * SOCK_SEQPACKET, and a pair with only one non-blocking end then came back with
+ * both ends blocking.
+ */
+TEST_IMPL(socketpair_nonblock_one_end) {
+  uv_os_sock_t fds[2];
+  int types[2];
+  int flags[2];
+  int r;
+  size_t i;
+  size_t j;
+
+  types[0] = SOCK_STREAM;
+  types[1] = SOCK_SEQPACKET;
+
+  for (i = 0; i < ARRAY_SIZE(types); i++) {
+    for (j = 0; j < ARRAY_SIZE(fds); j++) {
+      flags[j] = UV_NONBLOCK_PIPE;
+      flags[1 - j] = 0;
+
+      r = uv_socketpair(types[i], 0, fds, flags[0], flags[1]);
+      /* Not every platform has SOCK_SEQPACKET for AF_UNIX, e.g. macOS. */
+      if (types[i] == SOCK_SEQPACKET && r != 0)
+        RETURN_SKIP("SOCK_SEQPACKET socket pairs are not supported.");
+      ASSERT_OK(r);
+
+      ASSERT(fcntl(fds[j], F_GETFL) & O_NONBLOCK);
+      ASSERT_OK(fcntl(fds[1 - j], F_GETFL) & O_NONBLOCK);
+
+      ASSERT_OK(close(fds[0]));
+      ASSERT_OK(close(fds[1]));
+    }
+  }
+
+  return 0;
+}
+#endif
