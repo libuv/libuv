@@ -411,8 +411,13 @@ static WCHAR* search_path(const WCHAR *file,
         --dir_len;
       }
 
-      if (dir_path[dir_len - 1] == '"' || dir_path[dir_len - 1] == '\'') {
+      if (dir_len > 0 &&
+          (dir_path[dir_len - 1] == '"' || dir_path[dir_len - 1] == '\'')) {
         --dir_len;
+      }
+
+      if (dir_len == 0) {
+        continue;
       }
 
       result = path_search_walk_ext(dir_path, dir_len,
