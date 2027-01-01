@@ -35,6 +35,15 @@ TEST_IMPL(ip4_addr) {
   ASSERT_EQ(UV_ENOSPC, uv_inet_ntop(AF_INET, "\xFF\xFF\xFF\xFF",
                                     dst, sizeof(dst) - 1));
 
+  ASSERT_OK(uv_inet_ntop(AF_INET, "\x00\x09\x0A\x63",
+                         dst, sizeof("0.9.10.99")));
+  ASSERT_OK(strcmp(dst, "0.9.10.99"));
+  ASSERT_EQ(UV_ENOSPC, uv_inet_ntop(AF_INET, "\x64\x65\xC8\x00",
+                                    dst, sizeof("100.101.200.0") - 1));
+  ASSERT_OK(strcmp(dst, "0.9.10.99"));
+  ASSERT_OK(uv_inet_ntop(AF_INET, "\x64\x65\xC8\x00", dst, sizeof(dst)));
+  ASSERT_OK(strcmp(dst, "100.101.200.0"));
+
   ASSERT_OK(uv_ip4_addr("127.0.0.1", TEST_PORT, &addr));
   ASSERT_OK(uv_ip4_addr("255.255.255.255", TEST_PORT, &addr));
   ASSERT_EQ(UV_EINVAL, uv_ip4_addr("255.255.255*000", TEST_PORT, &addr));
