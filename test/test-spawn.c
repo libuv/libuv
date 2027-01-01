@@ -2598,6 +2598,38 @@ TEST_IMPL(spawn_quoted_path) {
 #endif
 }
 
+TEST_IMPL(spawn_empty_quoted_path) {
+#ifndef _WIN32
+  RETURN_SKIP("Test for Windows");
+#else
+  const char* paths[] = {
+    "PATH=\"",
+    "PATH=\"\"",
+    "PATH=xyz:\\missing;\"",
+  };
+  char* env[2];
+  size_t i;
+
+  args[0] = "not_existing";
+  args[1] = NULL;
+  options.file = args[0];
+  options.args = args;
+  options.exit_cb = exit_cb;
+  options.flags = 0;
+
+  env[1] = NULL;
+  options.env = env;
+
+  for (i = 0; i < ARRAY_SIZE(paths); i++) {
+    env[0] = (char*) paths[i];
+    ASSERT_EQ(UV_ENOENT, uv_spawn(uv_default_loop(), &process, &options));
+  }
+
+  MAKE_VALGRIND_HAPPY(uv_default_loop());
+  return 0;
+#endif
+}
+
 TEST_IMPL(spawn_exercise_sigchld_issue) {
   int r;
   int i;
