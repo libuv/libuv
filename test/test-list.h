@@ -133,6 +133,9 @@ TEST_DECLARE   (tcp_open_twice)
 TEST_DECLARE   (tcp_open_bound)
 TEST_DECLARE   (tcp_open_connected)
 TEST_DECLARE   (tcp_open_error_no_flags)
+#ifndef _WIN32
+TEST_DECLARE   (socketpair_nonblock_one_end)
+#endif
 TEST_DECLARE   (tcp_connect_error_after_write)
 TEST_DECLARE   (tcp_shutdown_after_write)
 TEST_DECLARE   (tcp_bind_error_addrinuse_connect)
@@ -832,6 +835,9 @@ TASK_LIST_START
   TEST_ENTRY  (tcp_open_connected)
   TEST_HELPER (tcp_open_connected, tcp4_echo_server)
   TEST_ENTRY  (tcp_open_error_no_flags)
+#ifndef _WIN32
+  TEST_ENTRY  (socketpair_nonblock_one_end)
+#endif
   TEST_ENTRY  (tcp_write_ready)
   TEST_HELPER (tcp_write_ready, tcp4_echo_server)
 

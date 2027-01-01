@@ -668,7 +668,7 @@ int uv_socketpair(int type, int protocol, uv_os_sock_t fds[2], int flags0, int f
   if (socketpair(AF_UNIX, flags, protocol, temp))
     return UV__ERR(errno);
 
-  if (flags & UV_FS_O_NONBLOCK) {
+  if (flags & SOCK_NONBLOCK) {
     fds[0] = temp[0];
     fds[1] = temp[1];
     return 0;
