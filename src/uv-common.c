@@ -360,15 +360,16 @@ static void uv__cpu_relax(void) {
  * Bit 0: pending flag (notification sent or handle closing).
  * Bits 1+: busy counter (2 per in-flight uv_async_send call).
  *
- * uv__pending_cas and uv__pending_fetch_or are seq_cst (InterlockedXxx on
- * MSVC, default memory_order_seq_cst on stdatomic). Their seq_cst pairing
- * with the fetch_and/InterlockedAnd on the callback side makes uv_async_send
- * and the uv_async_cb invocation sequentially consistent — all accesses
- * (reads and writes) before uv_async_send are visible to the callback.
+ * The CAS in uv_async_send and the loop's clear of bit 0 are both acq_rel
+ * (full barriers on MSVC):
+ *  - Release CAS, acquire clear: accesses before uv_async_send happen-before
+ *    the callback. This relies on every write to the field being an RMW.
+ *  - Release clear, acquire CAS: the loop drains the old wakeup before a
+ *    sender that sees bit 0 clear sends a new one, so it isn't lost.
  *
  * uv__pending_fetch_add (busy counter decrement) is a release and
- * uv__pending_load (busy counter poll) is an acquire, so the sender's wakeup
- * happens-before uv__async_stop tears down the wakeup fd. */
+ * uv__pending_load is an acquire, so the sender's wakeup happens-before
+ * uv__async_stop closes the wakeup fd. */
 #ifdef _MSC_VER
 
 static int uv__pending_cas(int* p, int* expected, int desired) {
@@ -380,6 +381,8 @@ static int uv__pending_cas(int* p, int* expected, int desired) {
 }
 
 #define uv__pending_load(p)       ((int) ReadAcquire((LONG const volatile*)(p)))
+#define uv__pending_load_relaxed(p) \
+  ((int) ReadNoFence((LONG const volatile*)(p)))
 #define uv__pending_fetch_add(p, v) \
   ((void) InterlockedExchangeAdd((LONG volatile*)(p), (LONG)(v)))
 #define uv__pending_fetch_or(p, v) \
@@ -388,11 +391,17 @@ static int uv__pending_cas(int* p, int* expected, int desired) {
 #else  /* GCC / Clang / MinGW — use C11 stdatomic */
 
 static int uv__pending_cas(int* p, int* expected, int desired) {
-  return atomic_compare_exchange_weak((_Atomic int*) p, expected, desired);
+  return atomic_compare_exchange_weak_explicit((_Atomic int*) p,
+                                               expected,
+                                               desired,
+                                               memory_order_acq_rel,
+                                               memory_order_relaxed);
 }
 
 #define uv__pending_load(p) \
   atomic_load_explicit((_Atomic int*)(p), memory_order_acquire)
+#define uv__pending_load_relaxed(p) \
+  atomic_load_explicit((_Atomic int*)(p), memory_order_relaxed)
 #define uv__pending_fetch_add(p, v) \
   ((void) atomic_fetch_add_explicit((_Atomic int*)(p), (v), memory_order_release))
 #define uv__pending_fetch_or(p, v) \
@@ -402,16 +411,20 @@ static int uv__pending_cas(int* p, int* expected, int desired) {
 
 
 int uv_async_send(uv_async_t* handle) {
-  int current = 0;
+  int current;
+  int desired;
 
-  /* Atomically set the pending flag (bit 0) and increment the busy counter
-   * (bits 1+). Adding 3 sets bit 0 and adds 2 to the busy counter at once.
-   * The seq_cst CAS synchronizes with the seq_cst fetch_and in the callback,
-   * making all accesses before this call visible to the callback (and vice
-   * versa from the callback). */
-  while (!uv__pending_cas(&handle->pending, &current, current + 3))
-    if (current & 1)
-      return 0;
+  /* If the pending flag (bit 0) is clear, set it and increment the busy
+   * counter (bits 1+): adding 3 does both at once. If it is already set,
+   * write back the value read: a failed CAS is not a release, so every exit
+   * must be a successful CAS. */
+  current = uv__pending_load_relaxed(&handle->pending);
+  do
+    desired = (current & 1) ? current : current + 3;
+  while (!uv__pending_cas(&handle->pending, &current, desired));
+
+  if (current & 1)
+    return 0;  /* Already pending. */
 
   /* Wake up the event loop. The notification write establishes a
    * happens-before relationship with the reader via the kernel. */

@@ -9,10 +9,9 @@ called from another thread.
 
 .. note::
 
-    :c:func:`uv_async_send` and the :c:type:`uv_async_cb` invocation are
-    sequentially consistent (seq_cst) operations for a given async handle: all
-    memory accesses (reads and writes) made before :c:func:`uv_async_send` are
-    visible to that callback.
+    All memory accesses (reads and writes) made before
+    :c:func:`uv_async_send` happen before the next :c:type:`uv_async_cb`
+    invocation, even if the call is coalesced.
 
 .. warning::
     libuv will coalesce calls to :c:func:`uv_async_send`, that is, not every
@@ -20,14 +19,11 @@ called from another thread.
     :c:func:`uv_async_send` is called 5 times in a row before the callback is
     called, the callback will only be called once. If :c:func:`uv_async_send`
     is called again after the callback was called, it will be called again.
-    However, since it is sequentially consistent, the values read or written in
-    that callback will always be the same (or newer) as those read or written
-    by the other thread.
 
-.. versionchanged:: 1.53.0
-    :c:func:`uv_async_send` and :c:type:`uv_async_cb` are sequentially
-    consistent. Prior to this version, any case where libuv might coalesce
-    calls probably requires a full `seq_cst` fence before it for correctness.
+.. versionchanged:: 1.53.1
+    Coalesced calls are ordered too. Earlier versions need a full fence
+    (``atomic_thread_fence(memory_order_seq_cst)``) both before
+    :c:func:`uv_async_send` and at the start of the callback.
 
 
 Data types
@@ -75,12 +71,6 @@ API
     .. note::
         :c:func:`uv_async_send` is `async-signal-safe <https://man7.org/linux/man-pages/man7/signal-safety.7.html>`_.
         It's safe to call this function from a signal handler.
-
-    .. note::
-        This is a full memory fence with respect to other calls and callbacks
-        using this same async handle, and so it will order all operations
-        around this call and the corresponding callback on the sending thread
-        and receiving thread.
 
 .. seealso::
     The :c:type:`uv_handle_t` API functions also apply.
