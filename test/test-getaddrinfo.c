@@ -21,6 +21,9 @@
 
 #include "uv.h"
 #include "task.h"
+#if defined(_WIN32) && !defined(USING_UV_SHARED)
+#include "uv-common.h"
+#endif
 #include <stdlib.h>
 
 #define CONCURRENT_COUNT    10
@@ -249,4 +252,25 @@ TEST_IMPL(getaddrinfo_concurrent) {
 
   MAKE_VALGRIND_HAPPY(uv_default_loop());
   return 0;
+}
+
+
+TEST_IMPL(getaddrinfo_translate_error) {
+#if defined(_WIN32) && !defined(USING_UV_SHARED)
+  ASSERT_EQ(UV_EAI_AGAIN, uv__getaddrinfo_translate_error(WSATRY_AGAIN));
+  ASSERT_EQ(UV_EAI_BADFLAGS, uv__getaddrinfo_translate_error(WSAEINVAL));
+  ASSERT_EQ(UV_EAI_FAIL, uv__getaddrinfo_translate_error(WSANO_RECOVERY));
+  ASSERT_EQ(UV_EAI_FAMILY, uv__getaddrinfo_translate_error(WSAEAFNOSUPPORT));
+  ASSERT_EQ(UV_EAI_MEMORY,
+            uv__getaddrinfo_translate_error(WSA_NOT_ENOUGH_MEMORY));
+  ASSERT_EQ(UV_EAI_NODATA, uv__getaddrinfo_translate_error(WSANO_DATA));
+  ASSERT_EQ(UV_EAI_NONAME, uv__getaddrinfo_translate_error(WSAHOST_NOT_FOUND));
+  ASSERT_EQ(UV_EAI_SERVICE, uv__getaddrinfo_translate_error(WSATYPE_NOT_FOUND));
+  ASSERT_EQ(UV_EAI_SOCKTYPE,
+            uv__getaddrinfo_translate_error(WSAESOCKTNOSUPPORT));
+  ASSERT_OK(uv__getaddrinfo_translate_error(0));
+  return 0;
+#else
+  RETURN_SKIP("Windows static test");
+#endif
 }
