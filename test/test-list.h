@@ -520,6 +520,7 @@ TEST_FS_DECLARE   (fs_write_alotof_bufs_with_offset)
 TEST_FS_DECLARE   (fs_partial_read)
 TEST_FS_DECLARE   (fs_partial_write)
 TEST_FS_DECLARE   (fs_file_pos_after_op_with_offset)
+TEST_FS_DECLARE   (fs_concurrent_read_with_offset)
 TEST_DECLARE      (fs_null_req)
 TEST_FS_DECLARE   (fs_read_dir)
 #ifdef _WIN32
@@ -1334,6 +1335,7 @@ TASK_LIST_START
   TEST_FS_ENTRY  (fs_partial_write)
   TEST_FS_ENTRY  (fs_read_write_null_arguments)
   TEST_FS_ENTRY  (fs_file_pos_after_op_with_offset)
+  TEST_FS_ENTRY  (fs_concurrent_read_with_offset)
   TEST_ENTRY     (fs_null_req)
   TEST_FS_ENTRY  (fs_read_dir)
 #ifdef _WIN32

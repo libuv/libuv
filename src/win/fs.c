@@ -849,6 +849,28 @@ void fs__read_filemap(uv_fs_t* req, struct uv__fd_info_s* fd_info) {
   return;
 }
 
+/* Striped locks to serialize concurrent reads/writes on the same disk file
+ * handle while keeping operations on different handles independent. This
+ * prevents explicit-offset ReadFile/WriteFile save/restore of the file
+ * position from racing with each other or with offset == -1 operations. */
+#define UV__FS_POS_LOCK_COUNT 64
+static SRWLOCK uv__fs_pos_locks[UV__FS_POS_LOCK_COUNT];
+
+static SRWLOCK* fs__acquire_pos_lock(HANDLE handle) {
+  SRWLOCK* lock;
+  if (GetFileType(handle) != FILE_TYPE_DISK)
+    return NULL;
+  lock = &uv__fs_pos_locks[((uintptr_t) handle >> 2) &
+                           (UV__FS_POS_LOCK_COUNT - 1)];
+  AcquireSRWLockExclusive(lock);
+  return lock;
+}
+
+static void fs__release_pos_lock(SRWLOCK* lock) {
+  if (lock != NULL)
+    ReleaseSRWLockExclusive(lock);
+}
+
 void fs__read(uv_fs_t* req) {
   int fd = req->file.fd;
   int64_t offset = req->fs.info.offset;
@@ -862,6 +884,7 @@ void fs__read(uv_fs_t* req) {
   LARGE_INTEGER original_position;
   LARGE_INTEGER zero_offset;
   int restore_position;
+  SRWLOCK* pos_lock;
   struct uv__fd_info_s fd_info;
 
   VERIFY_FD(fd, req);
@@ -879,6 +902,8 @@ void fs__read(uv_fs_t* req) {
     SET_REQ_WIN32_ERROR(req, ERROR_INVALID_HANDLE);
     return;
   }
+
+  pos_lock = fs__acquire_pos_lock(handle);
 
   if (offset != -1) {
     memset(&overlapped, 0, sizeof overlapped);
@@ -917,6 +942,8 @@ void fs__read(uv_fs_t* req) {
 
   if (restore_position)
     SetFilePointerEx(handle, original_position, NULL, FILE_BEGIN);
+
+  fs__release_pos_lock(pos_lock);
 
   if (result || bytes > 0) {
     SET_REQ_RESULT(req, bytes);
@@ -1072,6 +1099,7 @@ void fs__write(uv_fs_t* req) {
   LARGE_INTEGER original_position;
   LARGE_INTEGER zero_offset;
   int restore_position;
+  SRWLOCK* pos_lock;
   struct uv__fd_info_s fd_info;
 
   VERIFY_FD(fd, req);
@@ -1088,6 +1116,8 @@ void fs__write(uv_fs_t* req) {
     fs__write_filemap(req, handle, &fd_info);
     return;
   }
+
+  pos_lock = fs__acquire_pos_lock(handle);
 
   if (offset != -1) {
     memset(&overlapped, 0, sizeof overlapped);
@@ -1122,6 +1152,8 @@ void fs__write(uv_fs_t* req) {
 
   if (restore_position)
     SetFilePointerEx(handle, original_position, NULL, FILE_BEGIN);
+
+  fs__release_pos_lock(pos_lock);
 
   if (result || bytes > 0) {
     SET_REQ_RESULT(req, bytes);
