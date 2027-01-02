@@ -278,6 +278,35 @@ static void uv__tty_make_raw(struct termios* tio) {
 #endif /* #ifdef __sun */
 }
 
+
+static void uv__tty_rearm_read(uv_tty_t* tty) {
+#if defined(__APPLE__)
+  uv__io_t* w;
+
+  /* On macOS, an existing EVFILT_READ knote on a tty is not re-evaluated
+   * when a termios change makes already-queued input readable (for example,
+   * clearing ICANON while a partial line is buffered). The data would then go
+   * unnoticed until more input arrives. Mark the read filter as unregistered
+   * so that the next uv__io_poll() adds it again, which makes the kernel
+   * re-evaluate it. The select() fallback is not affected: select() re-polls
+   * the fd when the mode changes.
+   */
+  if (tty->select != NULL)
+    return;
+
+  w = &tty->io_watcher;
+  if (!uv__io_active(w, POLLIN) || !(w->events & POLLIN))
+    return;
+
+  w->events &= ~POLLIN;
+  if (uv__queue_empty(&w->watcher_queue))
+    uv__queue_insert_tail(&tty->loop->watcher_queue, &w->watcher_queue);
+#else
+  (void) tty;
+#endif
+}
+
+
 int uv_tty_set_mode(uv_tty_t* tty, uv_tty_mode_t mode) {
   struct termios tmp;
   int expected;
@@ -343,8 +372,10 @@ int uv_tty_set_mode(uv_tty_t* tty, uv_tty_mode_t mode) {
 
   /* Apply changes now, to avoid blocking. */
   rc = uv__tcsetattr(fd, TCSANOW, &tmp);
-  if (rc == 0)
+  if (rc == 0) {
     tty->mode = mode;
+    uv__tty_rearm_read(tty);
+  }
 
   return rc;
 }
