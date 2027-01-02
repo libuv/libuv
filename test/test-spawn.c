@@ -2859,4 +2859,71 @@ TEST_IMPL(spawn_posix_spawn_scratch_fd_collision) {
   MAKE_VALGRIND_HAPPY(uv_default_loop());
   return 0;
 }
+
+
+/* Closing a process handle before the child is reaped must unregister any
+ * kqueue EVFILT_PROC filter and restore loop->nfds so a later child exit
+ * does not spuriously wake uv_run(UV_RUN_ONCE). */
+TEST_IMPL(spawn_close_before_exit) {
+  uv_loop_t* loop;
+  unsigned int nfds_before;
+  pid_t pid;
+  int status;
+  int r;
+
+  loop = uv_default_loop();
+  nfds_before = loop->nfds;
+
+  ASSERT_OK(uv_timer_init(loop, &timer));
+
+  /* Case 1: close the handle while the child is still running, then exit. */
+  init_process_options("spawn_helper4", fail_cb);
+  ASSERT_OK(uv_spawn(loop, &process, &options));
+  pid = process.pid;
+
+  uv_close((uv_handle_t*) &process, close_cb);
+  ASSERT_OK(uv_run(loop, UV_RUN_DEFAULT));
+  ASSERT_EQ(1, close_cb_called);
+  ASSERT_OK(exit_cb_called);
+
+  ASSERT_OK(uv_kill(pid, SIGTERM));
+  do
+    r = waitpid(pid, &status, 0);
+  while (r == -1 && errno == EINTR);
+  ASSERT_EQ(r, pid);
+
+  uv_update_time(loop);
+  ASSERT_OK(uv_timer_start(&timer, timer_counter_cb, 50, 0));
+  ASSERT_OK(uv_run(loop, UV_RUN_ONCE));
+  ASSERT_EQ(1, timer_counter);
+  ASSERT_EQ(nfds_before, loop->nfds);
+
+  /* Case 2: close the handle after the child has already exited. */
+  args[1] = "spawn_helper1";
+  ASSERT_OK(uv_spawn(loop, &process, &options));
+  pid = process.pid;
+
+  do
+    r = waitpid(pid, &status, 0);
+  while (r == -1 && errno == EINTR);
+  ASSERT_EQ(r, pid);
+
+  uv_close((uv_handle_t*) &process, close_cb);
+  ASSERT_OK(uv_run(loop, UV_RUN_DEFAULT));
+  ASSERT_EQ(2, close_cb_called);
+  ASSERT_OK(exit_cb_called);
+  ASSERT_EQ(nfds_before, loop->nfds);
+
+  uv_update_time(loop);
+  ASSERT_OK(uv_timer_start(&timer, timer_counter_cb, 50, 0));
+  ASSERT_OK(uv_run(loop, UV_RUN_ONCE));
+  ASSERT_EQ(2, timer_counter);
+
+  uv_close((uv_handle_t*) &timer, close_cb);
+  ASSERT_OK(uv_run(loop, UV_RUN_DEFAULT));
+  ASSERT_EQ(3, close_cb_called);
+
+  MAKE_VALGRIND_HAPPY(loop);
+  return 0;
+}
 #endif

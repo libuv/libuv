@@ -135,6 +135,7 @@ enum {
 
   /* Only used by uv_process_t handles. */
   UV_HANDLE_ESRCH                       = 0x01000000,
+  UV_HANDLE_PROC_WATCHED                = 0x02000000,
   UV_HANDLE_REAP                        = 0x10000000,
 
   /* Only used by uv_fs_event_t handles. */
