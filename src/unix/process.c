@@ -156,7 +156,8 @@ void uv__wait_children(uv_loop_t* loop) {
     if ((process->flags & UV_HANDLE_REAP) == 0)
       continue;
     options = 0;
-    process->flags &= ~UV_HANDLE_REAP;
+    process->flags &= ~(UV_HANDLE_REAP | UV_HANDLE_PROC_WATCHED);
+    assert(loop->nfds > 0);
     loop->nfds--;
 #else
     options = WNOHANG;
@@ -1314,7 +1315,8 @@ int uv_spawn(uv_loop_t* loop,
     }
     /* This prevents uv__io_poll() from bailing out prematurely, being unaware
      * that we added an event here for it to react to. We will decrement this
-     * again after the waitpid call succeeds. */
+     * again after the waitpid call succeeds or when the handle is closed. */
+    process->flags |= UV_HANDLE_PROC_WATCHED;
     loop->nfds++;
 #endif
 
@@ -1396,5 +1398,41 @@ void uv__process_close(uv_process_t* handle) {
 #ifdef UV_USE_SIGCHLD
   if (uv__queue_empty(&handle->loop->process_handles))
     uv_signal_stop(&handle->loop->child_watcher);
+#else
+  if (handle->flags & UV_HANDLE_PROC_WATCHED) {
+    UV__KEVENT_S event;
+    uv_loop_t* loop;
+    struct uv__queue* q;
+    uv_process_t* process;
+    int has_reap;
+    int r;
+
+    loop = handle->loop;
+    if ((handle->flags & UV_HANDLE_REAP) == 0) {
+      if (loop->backend_fd != -1) {
+        UV__SET_EVENT(&event, handle->pid, EVFILT_PROC, EV_DELETE, 0);
+        do
+          r = UV__KEVENT(loop->backend_fd, &event, 1, NULL, 0, 0, NULL);
+        while (r == -1 && errno == EINTR);
+        if (r == -1 && errno != ENOENT && errno != ESRCH)
+          abort();
+      }
+    } else {
+      handle->flags &= ~UV_HANDLE_REAP;
+      has_reap = 0;
+      uv__queue_foreach(q, &loop->process_handles) {
+        process = uv__queue_data(q, uv_process_t, queue);
+        if (process->flags & UV_HANDLE_REAP) {
+          has_reap = 1;
+          break;
+        }
+      }
+      if (!has_reap)
+        loop->flags &= ~UV_LOOP_REAP_CHILDREN;
+    }
+    handle->flags &= ~UV_HANDLE_PROC_WATCHED;
+    assert(loop->nfds > 0);
+    loop->nfds--;
+  }
 #endif
 }

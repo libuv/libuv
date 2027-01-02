@@ -343,10 +343,10 @@ void uv__io_poll(uv_loop_t* loop, int timeout) {
           if (process->pid == fd) {
             process->flags |= UV_HANDLE_REAP;
             loop->flags |= UV_LOOP_REAP_CHILDREN;
+            nevents++;
             break;
           }
         }
-        nevents++;
         continue;
       }
 
