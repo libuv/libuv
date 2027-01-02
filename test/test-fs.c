@@ -4562,6 +4562,74 @@ TEST_FS_IMPL(fs_file_pos_after_op_with_offset) {
   return 0;
 }
 
+static void concurrent_read_cb(uv_fs_t* req) {
+  ASSERT_GE(req->result, 0);
+}
+
+TEST_FS_IMPL(fs_concurrent_read_with_offset) {
+  static char file_data[81920];
+  static char left_buf[44097];
+  static char right_buf[40000];
+  uv_fs_t read_a;
+  uv_fs_t read_b;
+  uv_buf_t left;
+  uv_buf_t right;
+  int fd;
+  int i;
+  int r;
+
+  /* Setup. */
+  unlink("test_file");
+  loop = uv_default_loop();
+
+  memset(file_data, 'a', sizeof(file_data));
+  r = uv_fs_open(loop,
+                 &open_req1,
+                 "test_file",
+                 UV_FS_O_RDWR | UV_FS_O_CREAT | UV_FS_O_TRUNC,
+                 S_IWUSR | S_IRUSR,
+                 NULL);
+  ASSERT_GT(r, 0);
+  fd = r;
+  uv_fs_req_cleanup(&open_req1);
+
+  iov = uv_buf_init(file_data, sizeof(file_data));
+  r = uv_fs_write(NULL, &write_req, fd, &iov, 1, 0, NULL);
+  ASSERT_EQ(r, (int) sizeof(file_data));
+  uv_fs_req_cleanup(&write_req);
+
+  left = uv_buf_init(left_buf, sizeof(left_buf));
+  right = uv_buf_init(right_buf, sizeof(right_buf));
+
+  for (i = 0; i < 500; i++) {
+    ASSERT_OK(lseek(fd, 0, SEEK_SET));
+    ASSERT_OK(uv_fs_read(loop, &read_a, fd, &left, 1, 0, concurrent_read_cb));
+    ASSERT_OK(uv_fs_read(loop,
+                         &read_b,
+                         fd,
+                         &right,
+                         1,
+                         40000,
+                         concurrent_read_cb));
+    ASSERT_OK(uv_run(loop, UV_RUN_DEFAULT));
+    ASSERT_EQ(read_a.result, (ssize_t) sizeof(left_buf));
+    ASSERT_EQ(read_b.result, (ssize_t) sizeof(right_buf));
+    uv_fs_req_cleanup(&read_a);
+    uv_fs_req_cleanup(&read_b);
+    ASSERT_OK(lseek(fd, 0, SEEK_CUR));
+  }
+
+  r = uv_fs_close(NULL, &close_req, fd, NULL);
+  ASSERT_OK(r);
+  uv_fs_req_cleanup(&close_req);
+
+  /* Cleanup. */
+  unlink("test_file");
+
+  MAKE_VALGRIND_HAPPY(loop);
+  return 0;
+}
+
 #ifdef _WIN32
 static void fs_file_pos_common(void) {
   int r;
